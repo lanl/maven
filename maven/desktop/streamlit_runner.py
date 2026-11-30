@@ -48,6 +48,13 @@ def start_streamlit_background():
         "server.headless": True,
         "browser.gatherUsageStats": False,
         "global.developmentMode": False,
+        # bootstrap.run() doesn't change the process CWD, so Streamlit's
+        # project-config lookup (CWD/.streamlit/config.toml) never finds the
+        # bundled config.toml -- set its options explicitly here instead.
+        "theme.base": "light",
+        "client.toolbarMode": "minimal",
+        "ui.hideTopBar": True,
+        "logger.level": "warning",
     }
 
     def _run():

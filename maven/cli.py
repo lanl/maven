@@ -81,7 +81,10 @@ def main():
             'STREAMLIT_SERVER_HEADLESS':'true',
             'STREAMLIT_BROWSER_GATHER_USAGE_STATS':'false'}
     cmd = [sys.executable, "-m", "streamlit", "run", APP]
-    proc = subprocess.Popen(cmd, env=env, stdin=None, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1)
+    # Run from app.py's own directory so Streamlit's project-config lookup
+    # (CWD/.streamlit/config.toml) finds the bundled config regardless of
+    # the directory the `maven` command was invoked from.
+    proc = subprocess.Popen(cmd, env=env, cwd=os.path.dirname(APP), stdin=None, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1)
     try:
         for line in proc.stdout:
             line = line.rstrip("\n")
