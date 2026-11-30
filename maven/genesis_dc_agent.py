@@ -164,6 +164,16 @@ def yaml_card_prompt(datasheet_text: str, datasheet_questions: dict, datacard_di
           'options' is the list of valid answers for that key. 
           If 'options' is not null, ensure that the completed/filled-in value for the key is one of the choices in the list.
           If the value for that key cannot be filled in, select No/None/Unknown/Other/Not_applicable, or a choice from the options list that best matches an empty value.
+        
+        # EXTRA TASK
+        - The field 'governed_use.compliance.doe_data_management_plan' has visible=False, but generate an answer using the 's2.3' column in **CONTEXT_INFORMATION**.
+          If the value in 's2.3' mentions the Department of Energy or DoE, then set this field's answer to 'Yes'. 
+          If 's2.3' is not empty and does NOT mention the Department of Energy or DoE, set this field's answer to 'not_applicable'. 
+          If 's2.3' is empty, set this field's answer to 'unknown'. The field MUST have a value.
+        - The field 'governed_use.compliance.irb_approved' has visible=False, but generate an answer using the 's4.8', 's4.10', 's4.11', 's4.12', 's4.13', 's4.14'
+          columns from **CONTEXT_INFORMATION**. If the combined values for all those columns indicate there were human subjects in this dataset and consent was 
+          obtained, set this field's answer to 'Yes'. If there were human subjects but consent was unclear, set this field's answer to 'No'. If empty or no human
+          subjects, set this field's answer to 'not_applicable'.
 
         # CRITICAL NOTES:
         - EACH ANSWER MUST BE UNIQUE: Every field should have a distinct answer tailored to that question.
