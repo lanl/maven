@@ -135,39 +135,17 @@ would otherwise exclude this intentionally-committed build spec.
 
 ## Installing the macOS `.dmg`
 
-The `.dmg` and the `.app` inside it are signed with a Developer ID
-Application certificate and notarized by Apple, so Gatekeeper accepts them
-with no manual steps: open the `.dmg` and drag `MAVEN.app` into
-`/Applications`, then launch it normally.
-
-### Code signing & notarization secrets
-
-Building the signed `.dmg` in `release.yml` requires five GitHub Actions
-repo secrets:
-
-| Secret | Contents |
-|---|---|
-| `APPLE_CERTIFICATE_P12` | Base64 of the exported Developer ID Application `.p12` certificate |
-| `APPLE_CERTIFICATE_PASSWORD` | The password the `.p12` was exported with |
-| `APPLE_API_KEY_P8` | Base64 of an App Store Connect API key (role: Developer or higher) `.p8` file |
-| `APPLE_API_KEY_ID` | The Key ID shown for that API key in App Store Connect |
-| `APPLE_API_ISSUER_ID` | The Issuer ID shown alongside that API key |
-
-No Team ID secret is needed — the workflow derives the signing identity
-string from the imported certificate itself, and `notarytool` doesn't
-require a team ID when authenticating with an API key.
+The `.dmg` and the `.app` inside it are **not signed or notarized**, so
+Gatekeeper will block them on first launch. Open the `.dmg`, drag
+`MAVEN.app` into `/Applications`, then right-click (or Control-click)
+`MAVEN.app` and choose "Open" to bypass the Gatekeeper warning the first
+time.
 
 ## Known limitations / things to validate further
 
 - **Binary size**: ~250 MB per platform (Streamlit + pandas + LangChain +
   ursa-ai + dsi-workflow bundled into one file). Acceptable for now; revisit
   `--onefile` vs `--onedir` if download size becomes a problem.
-- **macOS hardened runtime entitlements**: the `.app` is signed with
-  `--options runtime` (required for notarization) plus the entitlements in
-  `packaging/macos/entitlements.plist`. Those entitlements exist because
-  this is a PyInstaller onefile build — its bundled `.so`/`.dylib`s aren't
-  part of the on-disk `.app`, they self-extract into a temp directory at
-  runtime, and hardened runtime would otherwise refuse to load them.
 - **Windows WebView2**: `pywebview`'s Windows backend needs the Edge WebView2
   runtime, which ships with modern Windows but isn't guaranteed present on
   older/locked-down images. Not yet validated against a managed Windows
