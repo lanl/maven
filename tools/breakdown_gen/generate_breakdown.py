@@ -531,7 +531,7 @@ def to_v2_format(tree, top=True, list_length=0):
         v = f["value"]
         if isinstance(v, dict):
             if f.get("list_unit"):  # Vedant (2026-11-06): a repeated block is a list of `length` entries
-                g.update(type="list", length=list_length)
+                g.update(type="list", length=f.get("length", list_length))  # an override's length wins
             g["value"] = to_v2_format(v, False, list_length)
         else:
             typ = "dropdown" if f.get("type") == "radio" else f.get("type")
@@ -543,7 +543,7 @@ def to_v2_format(tree, top=True, list_length=0):
             if typ == "dropdown" and f.get("options"):
                 g["description"] = drop_options_text(g["description"], f["options"])
             g.update(type=typ, options=f.get("options", ["Yes", "No"]) if typ == "dropdown" else None,
-                     length=list_length if typ == "list" else None, required=bool(f["required"]),
+                     length=f.get("length", list_length) if typ == "list" else None, required=bool(f["required"]),
                      value=([] if typ == "list" else "") if isinstance(v, RawValue) else v)  # RawValue = placeholder
         out[key] = g
     return out

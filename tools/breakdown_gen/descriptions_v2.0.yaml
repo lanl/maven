@@ -3,25 +3,24 @@
 # Keys are field paths without the 'value' wrappers. Hidden fields are not listed (their description stays empty).
 discoverability: Fields that help people find this dataset in catalogs and repositories. Every datacard needs this section.
 discoverability.datacard: Information about this datacard itself (not the dataset).
-discoverability.datacard.created_date: Date this datacard was first created, as YYYY-MM-DD (e.g., 2026-11-25).
-discoverability.datacard.updated_date: Date this datacard was last changed, as YYYY-MM-DD. Update it every time you edit the datacard, even for small fixes.
-discoverability.identification: Basic fields that identify this dataset.
+discoverability.datacard.created_date: Date this datacard was first created, in YYYY-MM-DD format (e.g., 2026-11-25).
+discoverability.datacard.updated_date: Date this datacard was last changed, in YYYY-MM-DD format. Update it every time you edit the datacard, even for small fixes.
+discoverability.identification: Key fields that identify this dataset.
 discoverability.identification.name: Enter the name of the dataset, as people would refer to it (e.g., Synthetic Weather Sensor Readings 2026).
-discoverability.identification.project: Enter the name of the project this dataset belongs to (a Genesis or non-Genesis project or sub-project). Use the same name in the datacard filename. e.g., genesis-fusion | nuclear-physics
+discoverability.identification.project: Enter the name of the project this dataset belongs to (a Genesis or non-Genesis project or sub-project).
 discoverability.identification.version: Enter the dataset version as MAJOR.MINOR.PATCH, starting at 1.0.0 for the first release. Increase MAJOR for breaking changes, MINOR for additions, PATCH for corrections.
-discoverability.identification.primary_id: The main ID of this dataset. Use a persistent ID such as a DOI or ARK if you have one. Fill in both the ID type and the ID value.
+discoverability.identification.primary_id: The main ID of this dataset. Use a unique, persistent ID such as a DOI or ARK if you have one. Fill in both the ID type and the ID value.
 discoverability.identification.primary_id.type: Pick the kind of ID you are entering (e.g., doi, uuid). Pick unregistered if the dataset has no ID yet.
 discoverability.identification.primary_id.value: Enter the ID itself, in the format of the type you picked (e.g., 10.1234/abcd for a DOI).
 discoverability.dataset_description: 'A high-level description of the dataset: what it is, why it exists and how it was made.'
-discoverability.dataset_description.science_domain: Pick the science area this dataset mainly belongs to (OSTI subject areas). Pick Other if none fits.
-discoverability.dataset_description.dataset_summary: Write 1-3 sentences on what the dataset is, why it was made and what it can be used for. Write for scientists outside your project.
+discoverability.dataset_description.science_domain: Pick the OSTI subject area/domain this dataset mainly belongs to. Pick Other if none fits.
+discoverability.dataset_description.dataset_summary: Write 1-3 sentences on what the dataset is, why it was made and what it can be used for. Write for an audience unfamiliar with your project.
 discoverability.dataset_description.purpose: 'Describe why the dataset was created: the scientific question or problem it was meant to address.'
 discoverability.dataset_description.collection_methodology: Describe how the data was collected or produced. e.g., Experimental sensors | Computational simulation | Human annotation | Derived from prior datasets
-discoverability.dataset_description.data_characteristics: 'Describe the main features of the data: size, dimensions, time span covered, spatial resolution.'
+discoverability.dataset_description.data_characteristics: 'Describe the main features of the data: size, dimensions, time span covered, spatial resolution, etc.'
 discoverability.dataset_description.limitations: List known limitations, gaps or caveats users should know before using this dataset.
-discoverability.dataset_description.tags: Tags used to filter and find this dataset in the catalog.
+discoverability.dataset_description.tags: Tags used to filter and find this dataset in a catalog.
 discoverability.dataset_description.tags.science: Enter a more specific science topic or sub-field. e.g., fusion | materials | synchrotron light source science
-discoverability.dataset_description.tags.object_type: Pick what this datacard describes. For a dataset, pick Dataset.
 discoverability.dataset_description.task_category: List the AI/ML tasks this dataset is meant for, i.e. what a model trained or tested on it would do. e.g., classification | regression | segmentation | detection | anomaly_detection | other
 discoverability.dataset_description.keywords: 'List words that describe the dataset and help people find it: science terms, methods, instruments.'
 discoverability.release_status: Pick where the dataset record is in its release process, from Draft to Deprecated. Keep it consistent with the workflow state below.
@@ -33,39 +32,39 @@ discoverability.contact.person: The contact person.
 discoverability.contact.person.given_name: Enter the person's first (given) name.
 discoverability.contact.person.family_name: Enter the person's last (family) name.
 discoverability.contact.person.email: Enter the person's email address.
-discoverability.contact.person.affiliation: The organization the person works for.
+discoverability.contact.person.affiliation: The organization with which the person is affiliated.
 discoverability.contact.person.affiliation.name: Enter the name of the person's organization (e.g., Los Alamos National Laboratory).
 discoverability.contact.person.role: Pick this person's role for the dataset (e.g., Contact_Person).
-discoverability.contact.succession_note: Say who to contact if this person can no longer be reached. Give both a person and a team or office. e.g., Contact the ORNL data management office at data@ornl.gov
+discoverability.contact.succession_note: Who to contact if this person can no longer be reached. Give both a person and a team or office. e.g., Contact the ORNL data management office at data@ornl.gov
 discoverability.additional_contacts: Other people to contact, such as an instrument PI or a data steward.
 discoverability.additional_contacts.person: An additional contact person.
-discoverability.additional_contacts.person.given_name: Required if you add this contact. Enter the person's first (given) name.
-discoverability.additional_contacts.person.family_name: Required if you add this contact. Enter the person's last (family) name.
+discoverability.additional_contacts.person.given_name: Enter the person's first (given) name.
+discoverability.additional_contacts.person.family_name: Enter the person's last (family) name.
 discoverability.additional_contacts.person.email: Enter the person's email address.
 discoverability.additional_contacts.person.affiliation: The organization the person works for.
 discoverability.additional_contacts.person.affiliation.name: Enter the name of the person's organization (e.g., Los Alamos National Laboratory).
-discoverability.additional_contacts.person.role: Required if you add this contact. Pick this person's role for the dataset (e.g., Data_Manager).
-discoverability.additional_contacts.succession_note: Say who to contact if this person can no longer be reached. e.g., Contact the ORNL data management office at data@ornl.gov
-discoverability.authors: People who authored the dataset. At least one author is required if the release status is Approved or Published.
+discoverability.additional_contacts.person.role: Pick this person's role for the dataset (e.g., Data_Manager).
+discoverability.additional_contacts.succession_note: Who to contact if this contact can no longer be reached. e.g., Contact the ORNL data management office at data@ornl.gov
+discoverability.authors: Person(s) who authored the dataset. At least one author is required if the release status is Approved or Published.
 discoverability.authors.person: An author of the dataset.
 discoverability.authors.person.given_name: Enter the person's first (given) name.
 discoverability.authors.person.family_name: Enter the person's last (family) name.
 discoverability.authors.person.email: Enter the person's email address.
-discoverability.authors.person.affiliation: The organization the author works for.
+discoverability.authors.person.affiliation: The organization with which the author is affiliated.
 discoverability.authors.person.affiliation.name: Enter the name of the author's organization (e.g., Los Alamos National Laboratory).
 discoverability.authors.person.role: Pick this author's role for the dataset (e.g., Creator).
 discoverability.sponsor_organizations: Organizations that funded or sponsored this dataset.
 discoverability.sponsor_organizations.name: Enter the name of the sponsoring organization. e.g., DOE Office of Science | NNSA | NSF
 discoverability.sponsor_organizations.award_number: Enter the award or contract number for the funding, if any. e.g., DE-AC05-00OR22725
-discoverability.sponsor_organizations.funding_source: Pick the type of funding that paid for this work (e.g., LDRD, DOE_Program_SC).
-discoverability.sponsor_organizations.program: Enter the program or initiative that funded the work. e.g., Advanced Scientific Computing Research | Fusion Energy Sciences
-discoverability.sponsoring_doe_program_office: Enter the DOE program office that funded the work, if any. e.g., Office of Science | National Nuclear Security Administration
-discoverability.sponsoring_doe_subprogram: Enter the DOE subprogram that funded the work, if any. e.g., Advanced Scientific Computing Research | Fusion Energy Sciences
+discoverability.sponsor_organizations.funding_source: Pick the type of funding that produced this dataset (e.g., LDRD, DOE_Program_SC).
+discoverability.sponsor_organizations.program: Enter the program or initiative that funded the research. e.g., Advanced Scientific Computing Research | Fusion Energy Sciences
+discoverability.sponsoring_doe_program_office: Enter the DOE program office that funded the research, if any. e.g., Office of Science | National Nuclear Security Administration
+discoverability.sponsoring_doe_subprogram: Enter the DOE subprogram that funded the research, if any. e.g., Advanced Scientific Computing Research | Fusion Energy Sciences
 discoverability.research_organizations: Organizations that created or collected the data.
 discoverability.research_organizations.name: Enter the name of the organization (e.g., Los Alamos National Laboratory).
 discoverability.research_organizations.role: Pick the organization's role for the dataset (e.g., Producer).
 discoverability.facilities: User facilities, HPC centers or other infrastructure used to collect, process or store the data.
-discoverability.facilities.name: Required if you add a facility. Enter the facility's name (e.g., Advanced Photon Source).
+discoverability.facilities.name: Enter the facility's name (e.g., Advanced Photon Source).
 discoverability.facilities.role: Pick the facility's role for the dataset (e.g., Hosting_Institution).
 discoverability.facilities.location: Where the facility is, for data collected at a specific place.
 discoverability.facilities.location.description: 'Describe the location: place name and any useful details (e.g., building, site, city).'
@@ -88,7 +87,7 @@ discoverability.sensitivity.normalized_control_basis: Optional. Pick how the dat
 discoverability.workflow: 'Where the data itself is in its processing life, from raw to archived. Keep it consistent with the release status (Discoverability): Raw, Processing, QA or Analysis usually go with Draft; Review with Under_Review; Embargo or Published with Approved or Published; Archived with Deprecated or Published.'
 discoverability.workflow.state: Pick the stage the data itself is in right now, from Raw (just collected) to Archived. This is about the data, not the datacard. Pick not_applicable if no stage fits.
 discoverability.workflow.is_intermediate: Pick Yes if this dataset is an intermediate output of a larger pipeline, or No if it is a final result.
-discoverability.workflow.pipeline_stage: Optional. Describe where this data sits in the processing pipeline. e.g., raw telemetry, pre-calibration | post-reconstruction, pre-analysis
+discoverability.workflow.pipeline_stage: Describe where this data sits in the processing pipeline. e.g., raw telemetry, pre-calibration | post-reconstruction, pre-analysis
 discoverability.workflow.embargo_until: 'Required if the state is Embargo: the date the data may be released, as YYYY-MM-DD.'
 accessibility: How people can get access to this dataset and what limits apply. Needed when the dataset will be shared with others, inside or outside your organization.
 accessibility.access_policy: Who may access this dataset and under what conditions.
@@ -108,7 +107,7 @@ accessibility.access.intended_repositories.access_level: 'Pick the access level 
 accessibility.access.intended_repositories.is_primary: Pick Yes if this repository is the main, official copy of the dataset. Mark only one repository as Yes.
 accessibility.access.intended_repositories.date_deposited: Date the dataset was deposited in this repository, as YYYY-MM-DD.
 accessibility.access.intended_repositories.data_services: APIs or services that give access to the dataset, if any.
-accessibility.access.intended_repositories.data_services.name: Enter the name of the API or service. e.g., REST API | GraphQL endpoint
+accessibility.access.intended_repositories.data_services.name: Enter the name of the API or data service. e.g., REST API | GraphQL endpoint
 accessibility.access.intended_repositories.data_services.endpoint: Enter the URL or connection string of the API endpoint.
 accessibility.access.intended_repositories.data_services.documentation_url: Enter the link to the API documentation.
 accessibility.access.intended_repositories.data_services.authentication: Pick the login method the API needs. Pick None if no login is needed.
@@ -119,7 +118,7 @@ accessibility.dataset_scale.record_count: Enter the number of records in the dat
 accessibility.dataset_scale.record_unit: Enter what one record is (e.g., samples, files, rows, timesteps, images, tokens).
 accessibility.dataset_scale.compressed_bytes: Enter the compressed size of the dataset in bytes (whole number).
 accessibility.dataset_scale.uncompressed_bytes: Enter the uncompressed size of the dataset in bytes (whole number).
-interoperability: How the data is structured, where it came from and how it links to other resources, so others can combine it with their own data.
+interoperability: How the data is structured, where it came from and how it links to other resources, so other users can integrate it with their own data.
 interoperability.data_structure: File formats, encoding and structure of the data.
 interoperability.data_structure.formats: List the file formats in the dataset, one per entry. e.g., csv | json | parquet | hdf5 | netcdf | png | tiff
 interoperability.data_structure.encoding: Enter the character encoding of text files (UTF-8 recommended). Enter not_applicable for binary-only data. e.g., UTF-8 | ASCII | not_applicable
@@ -156,14 +155,14 @@ interoperability.related_resources.publications.value: Enter the publication's I
 interoperability.related_resources.publications.type: Pick the kind of ID you are entering for the publication (e.g., doi, url).
 interoperability.related_resources.publications.relationship: Pick how the publication relates to this dataset (e.g., is_described_by, is_cited_by).
 interoperability.related_resources.software: Software used to create, process or analyze this dataset, if any.
-interoperability.related_resources.software.name: Required if you add software. Enter the software's name (e.g., LAMMPS).
+interoperability.related_resources.software.name: Enter the software's name (e.g., LAMMPS).
 interoperability.related_resources.software.version: Enter the version of the software, if known.
-interoperability.related_resources.software.role: Required if you add software. Pick the software's role for the dataset (e.g., Software).
-interoperability.related_resources.software.relationship: Required if you add software. Pick how the software relates to this dataset (e.g., is_derived_from).
+interoperability.related_resources.software.role: Pick the software's role for the dataset (e.g., Software).
+interoperability.related_resources.software.relationship: Pick how the software relates to this dataset (e.g., is_derived_from).
 interoperability.related_resources.ai_models: An AI model trained or tested on this dataset, or otherwise related to it, if any.
-interoperability.related_resources.ai_models.name: Required if you add an AI model. Enter the model's name.
+interoperability.related_resources.ai_models.name: Enter the model's name.
 interoperability.related_resources.ai_models.version: Enter the version of the AI model, if known.
-interoperability.related_resources.ai_models.accessed_date: Required if you add an AI model. Date the model was used to create or update this datacard, as YYYY-MM-DD.
+interoperability.related_resources.ai_models.accessed_date: Date the model was used to create or update this datacard, as YYYY-MM-DD.
 interoperability.related_resources.ai_models.role: Pick the AI model's role for the dataset (e.g., Contributor).
 interoperability.related_resources.ai_models.relationship: Required if you add an AI model. Pick how the model relates to this dataset (e.g., is_derived_from).
 reusability: 'Information others need to reuse this dataset: license, who maintains it, and how to cite it.'
@@ -179,7 +178,7 @@ reusability.stewardship.maintainer.person: The maintainer.
 reusability.stewardship.maintainer.person.given_name: Enter the person's first (given) name.
 reusability.stewardship.maintainer.person.family_name: Enter the person's last (family) name.
 reusability.stewardship.maintainer.person.email: Enter the person's email address.
-reusability.stewardship.maintainer.person.affiliation: The organization the maintainer works for.
+reusability.stewardship.maintainer.person.affiliation: The organization with which the maintainer is affiliated.
 reusability.stewardship.maintainer.person.affiliation.name: Enter the name of the person's organization (e.g., Los Alamos National Laboratory).
 reusability.stewardship.maintainer.person.role: Pick this person's role for the dataset (e.g., Data_Manager).
 reusability.stewardship.update_frequency: Pick how often the dataset is (or will be) updated. Pick None if it will not be updated.
@@ -217,17 +216,17 @@ governed_use.non_sensitivity_governance_metadata.privacy.privacy_regime_notes: O
 governed_use.non_sensitivity_governance_metadata.rights_release_records: Rights, agreements and release records for the dataset.
 governed_use.non_sensitivity_governance_metadata.rights_release_records.ip_restriction_type: Pick the type of intellectual property (IP) restriction on the dataset. Pick None if there is none.
 governed_use.non_sensitivity_governance_metadata.rights_release_records.agreement_required: Pick Yes if an agreement (e.g., data use agreement, license agreement, NDA) is needed to access or use the dataset.
-governed_use.non_sensitivity_governance_metadata.rights_release_records.agreement_type: 'Required if agreement required is Yes. List each agreement type needed, one per entry. Allowed values: DUA | CRADA | MOU | NDA | LICENSE | WFO | OTHER'
+governed_use.non_sensitivity_governance_metadata.rights_release_records.agreement_type: 'List each agreement type needed, one per entry. Allowed values: DUA | CRADA | MOU | NDA | LICENSE | WFO | OTHER'
 governed_use.non_sensitivity_governance_metadata.rights_release_records.public_release_status: Pick the status of the dataset's public release request. Pick not_applicable if no release was requested.
 governed_use.non_sensitivity_governance_metadata.rights_release_records.record_status: Pick the dataset's federal records status (e.g., Federal_Record, Contractor_Record). Pick Unknown if you are not sure.
 ai_usability: 'Whether and how this dataset may be used for AI: training, inference, evaluation, and the risks involved. Needed when the dataset is meant for AI use.'
 ai_usability.ai_usage: 'Whether and how this dataset may be used in AI/ML work. Be explicit: automated tools read these answers.'
 ai_usability.ai_usage.training_use_status: 'Pick whether the dataset may be used to train AI models: Yes, No or Conditional (only under certain conditions).'
-ai_usability.ai_usage.training_use_conditions: 'Required if training use status is Conditional: describe the conditions that must be met to use this dataset for training. Leave blank otherwise.'
+ai_usability.ai_usage.training_use_conditions: Describe the conditions that must be met to use this dataset for training. Specify if training use status is Conditional, else leave blank.
 ai_usability.ai_usage.inference_use_status: 'Pick whether the dataset may be used as input to AI models that are already trained (inference): Yes, No or Conditional.'
-ai_usability.ai_usage.inference_use_conditions: 'Required if inference use status is Conditional: describe the conditions that must be met to use this dataset for inference. Leave blank otherwise.'
+ai_usability.ai_usage.inference_use_conditions: Describe the conditions that must be met to use this dataset for inference. Specify if inference use status is Conditional, else leave blank.
 ai_usability.ai_usage.evaluation_use_status: 'Pick whether the dataset may be used to test or benchmark AI models (evaluation): Yes, No or Conditional.'
-ai_usability.ai_usage.evaluation_use_conditions: 'Required if evaluation use status is Conditional: describe the conditions that must be met to use this dataset for evaluation. Leave blank otherwise.'
+ai_usability.ai_usage.evaluation_use_conditions: Describe the conditions that must be met to use this dataset for evaluation. Specify if evaluation use status is Conditional, else leave blank.
 ai_usability.ai_usage.restrictions: 'Describe any limits on using this dataset in AI/ML work. Do not leave it blank: enter not_applicable if there are none. e.g., Not for clinical decision-making | Research use only, not commercial | not_applicable'
 ai_usability.ai_usage.bias_risks: 'Describe any known or possible bias in the data that could affect AI models. Do not leave it blank: enter not_applicable if there are none. e.g., Overrepresents samples from facility X | not_applicable'
 ai_usability.ai_usage.safety_considerations: 'Describe any safety concerns when using this dataset in AI/ML work. Do not leave it blank: enter not_applicable if there are none. e.g., Contains PII that could pose privacy risks if mishandled | not_applicable'

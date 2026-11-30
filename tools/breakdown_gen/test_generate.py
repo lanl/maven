@@ -48,14 +48,13 @@ def test_v20_has_no_discriminators():
     # required nests through the person block to its group: contact is required, additional_contacts is not
     assert f["discoverability.contact.person.given_name"]["required"] is True
     extra = f["discoverability.additional_contacts.person.given_name"]
-    # descriptions_v2.0.yaml (2026-11-25) rewrites the list note as "Required if you add ..."
-    assert extra["required"] is False and extra["description"].startswith("Required if you add")
-    # related_resources.software is itself a list (not a one-of sub-block): its fields keep the list note
-    assert f["interoperability.related_resources.software.name"]["description"].startswith("Required if you add")
+    # 2026-11-27 (Vedant, d9c60c7): the "Required if you add ..." notes are gone from descriptions_v2.0.yaml
+    assert extra["required"] is False and extra["description"] == "Enter the person's first (given) name."
+    assert f["interoperability.related_resources.software.name"]["description"] == "Enter the software's name (e.g., LAMMPS)."
     facility = yaml.safe_load(out.read_text(encoding="utf-8"))["discoverability"]["value"]["facilities"]["value"]["name"]
     is_intermediate = yaml.safe_load(out.read_text(encoding="utf-8"))["discoverability"]["value"]["workflow"]["value"]["is_intermediate"]
     assert (is_intermediate["type"], is_intermediate["options"]) == ("dropdown", ["Yes", "No"])  # from __"Yes|No"__
-    assert facility["description"].startswith("Required if you add a facility.")
+    assert facility["description"] == "Enter the facility's name (e.g., Advanced Photon Source)."
 
 
 def test_v20_uses_vedants_field_format():
@@ -83,7 +82,9 @@ def test_v20_excluded_fields_are_gone():
     subprocess.run([sys.executable, str(HERE / "generate_breakdown.py"), str(HERE / "config_v2.0.yaml")], check=True)
     paths = fields(yaml.safe_load(out.read_text(encoding="utf-8")))
     assert not [p for p in paths if p.rsplit(".", 1)[-1] in ("orcid", "ror_id") or p.startswith("discoverability.contributors")
-                or ".software.identifier" in p or ".ai_model.identifier" in p or p.startswith("reusability.integrity")]
+                or ".software.identifier" in p or ".ai_model.identifier" in p]
+    # 2026-11-27 (Vedant, 1477764): integrity is back, hidden, checksum_available No
+    assert not paths["reusability.integrity"]["visible"] and paths["reusability.integrity.checksum_available"]["value"] == "No"
     assert {p.split(".")[2] for p in paths if p.startswith("discoverability.authors.")
             and not isinstance(paths[p]["value"], str) and p.count(".") == 2} == {"person", "organization"}
     assert "interoperability.provenance.source_data.identifier.type" in paths  # identifiers elsewhere stay
@@ -188,7 +189,8 @@ def test_v20_repeated_blocks_are_lists():
     blocks = {p for p, n in f.items() if isinstance(n["value"], dict) and "type" in n}
     assert {"discoverability.additional_contacts.person", "discoverability.authors.person",
             "discoverability.sponsor_organizations", "governed_use.review_provenance_companion"} <= blocks and len(blocks) == 12
-    assert all((f[p]["type"], f[p]["length"]) == ("list", 3) for p in blocks)  # hidden ones too (2026-11-06)
+    two = {"interoperability.related_resources.software", "interoperability.related_resources.ai_models"}  # 2026-11-27
+    assert all((f[p]["type"], f[p]["length"]) == ("list", 2 if p in two else 3) for p in blocks)  # hidden ones too
     assert list(f["discoverability.authors.person"]) == ["description", "visible", "type", "length", "value"]
     assert "type" not in f["discoverability.authors"] and "type" not in f["discoverability.authors.person.affiliation"]
     assert all(n["length"] == 3 for n in f.values() if not isinstance(n["value"], dict) and n.get("type") == "list")

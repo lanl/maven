@@ -97,7 +97,7 @@ discoverability:
     tags:
       project: ''
       science: ''
-      object_type: ''
+      object_type: Dataset
     task_category: []
     task_subcategory: []
     keywords: []
@@ -311,6 +311,11 @@ reusability:
       doi: ''
       url: ''
       note: ''
+  integrity:
+    checksum_available: 'No'
+    checksum_type: ''
+    checksum_value: ''
+    fixity_policy: ''
 governed_use:
   use_governance:
     current_use: ''

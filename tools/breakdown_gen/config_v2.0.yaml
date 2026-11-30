@@ -61,7 +61,6 @@ exclude:
   - interoperability.semantic_layer
   - reusability.citation.preferred_citation.eprinttype
   - reusability.citation.preferred_citation.eprint
-  - reusability.integrity
   - reusability.additional_licenses
 
 # 2026-11-05: hidden fields (Vedant, part 4; output_format v2 only). A path hides the field and everything under it;
@@ -81,6 +80,8 @@ hidden:
   - discoverability.datacard.change_log
   - discoverability.datacard.created_by
   - discoverability.dataset_description.tags.project       # 2026-11-06 (Vedant): mapped from identification.project
+  - discoverability.dataset_description.tags.object_type   # 2026-11-27 (Vedant, 1477764): hidden, value Dataset
+  - reusability.integrity                              # 2026-11-27 (Vedant, 1477764): added back, hidden; checksum_available No
   # Vedant: check whether Alexandria stores these; visible if so, removed if not (to confirm)
   - discoverability.identification.additional_ids
   - discoverability.identification.supersedes
@@ -135,9 +136,14 @@ overrides:
   # 2026-11-06 (Vedant): type int for the pre-filled versions
   # 2026-11-25: synced with Vedant's hand edits on datacard_v2_final (3ed9af6, f14346b)
   discoverability.datacard.template_version: {value: "2.0.0", type: string}
-  # Vedant's file has value 1.0 for both; the template says 1.0.0 and validate_breakdown.py flags 1.0 (asked Vedant)
-  discoverability.datacard.datacard_version: {value: "1.0.0", type: int}
-  discoverability.datacard.change_log.datacard_version: {value: "1.0.0", type: int}
+  # 2026-11-27 (Vedant, d9c60c7): string 1.0.0 for both
+  discoverability.datacard.datacard_version: {value: "1.0.0", type: string}
+  discoverability.datacard.change_log.datacard_version: {value: "1.0.0", type: string}
+  discoverability.dataset_description.tags.object_type: {value: Dataset}
+  reusability.integrity.checksum_available: {value: "No"}
+  # 2026-11-27 (Vedant, d9c60c7): 2 entries instead of list_length
+  interoperability.related_resources.software: {length: 2}
+  interoperability.related_resources.ai_models: {length: 2}
   discoverability.datacard.change_log.summary: {value: Initial datacard creation}
   discoverability.datacard.created_by.creator.software.name: {value: URSA}
   discoverability.datacard.created_by.description:
