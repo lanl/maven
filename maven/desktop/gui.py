@@ -111,4 +111,12 @@ def run_gui(port, splash=None):
             ],
         )
     ]
-    webview.start(menu=menu)
+    if sys.platform == "win32":
+        # The WebView2 (EdgeChromium) backend ties copy/paste - both the
+        # right-click context menu and Ctrl+C/V/X/A - to pywebview's debug
+        # flag, unlike the Cocoa backend macOS uses. Enable it here so
+        # copy/paste works, but suppress its auto-opening devtools window.
+        webview.settings["OPEN_DEVTOOLS_IN_DEBUG"] = False
+        webview.start(menu=menu, debug=True)
+    else:
+        webview.start(menu=menu)
