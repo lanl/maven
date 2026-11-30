@@ -501,7 +501,7 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
         # identify which leaf nodes are lists and make them the max length
         if flattened_dict["type"] == "list":
             max_length = flattened_dict["length"]
-            if tier1_dict[field_name] == "":
+            if tier1_dict[field_name] in ("", None):
                 if flattened_dict["mapping"] is None:
                     leaf_value.extend([None] * max(0, max_length - len(leaf_value)))
                 tier1_dict[field_name] = leaf_value
@@ -514,12 +514,12 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
             else:
                 st.error(f"{field_name} value in AI model output must be empty string or list. Try again.")
                 st.stop()
-        elif flattened_dict["type"] == "dropdown" and tier1_dict[field_name] != "":
+        elif flattened_dict["type"] == "dropdown" and tier1_dict[field_name] not in ("", None) and flattened_dict["visible"]:
             val = tier1_dict[field_name]
             if isinstance(val, list):
                 val = val[0] if val else ""
             tier1_dict[field_name] = val if val in flattened_dict["options"] else ""
-        elif leaf_value != "" and tier1_dict[field_name] == "":
+        elif tier1_dict[field_name] in ("", None):
             tier1_dict[field_name] = leaf_value
 
     # now fill values specific to this maven run with this dataset
@@ -1527,9 +1527,9 @@ def kerberos_check():
 
         if not separator or not username or not realm:
             if sys.platform == "linux":
-                st.error("Kerberos ticket must resemble 'user@lanl.gov'. In a new terminal, run 'kdestroy' and 'kinit'. After, try again here.")
+                st.error("Invalid Kerberos ticket; must resemble 'user@lanl.gov'. In a new terminal, run 'kdestroy' and 'kinit'. After, try again here.")
             else:
-                st.error("Kerberos ticket must resemble 'user@lanl.gov'. Change existing ticket and try again.")
+                st.error("Invalid Kerberos ticket; must resemble 'user@lanl.gov'. Change existing ticket and try again.")
             st.stop()
 
         if username.isnumeric():
@@ -1538,9 +1538,9 @@ def kerberos_check():
 
         if any(char.isdigit() for char in realm) or not realm.lower().endswith("lanl.gov"):
             if sys.platform == "linux":
-                st.error("Kerberos ticket must end with 'lanl.gov'. In a new terminal, run 'kdestroy' and 'kinit'. After, try again here.")
+                st.error("Invalid Kerberos ticket; must end with 'lanl.gov'. In a new terminal, run 'kdestroy' and 'kinit'. After, try again here.")
             else:
-                st.error("Kerberos ticket must end with 'lanl.gov'. Change existing ticket and try again.")
+                st.error("Invalid Kerberos ticket; must end with 'lanl.gov'. Change existing ticket and try again.")
             st.stop()
 
 
