@@ -58,16 +58,16 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import os
 import streamlit as st
-import pypdf
-import docx
-from pptx import Presentation
+# import pypdf
+# import docx
+# from pptx import Presentation
 import pandas as pd
 import shutil
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.lib.pagesizes import letter
-from reportlab.lib.styles import ParagraphStyle
-import html
+# from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
+# from reportlab.lib.styles import getSampleStyleSheet
+# from reportlab.lib.pagesizes import letter
+# from reportlab.lib.styles import ParagraphStyle
+# import html
 import subprocess
 import shlex
 import getpass
@@ -86,17 +86,9 @@ from textwrap import dedent
 from dsi.dsi import DSI
 from dsi.sync import Sync
 
-from maven.ursa_autofill import (
-    AGENT_META_COLUMNS,
-    build_followup_questions,
-    load_agent_meta,
-    merge_autofill_result,
-    run_followup_autofill,
-    run_initial_autofill,
-    summarize_autofill,
-)
+# from maven.core.autofill import AGENT_META_COLUMNS
 
-from maven.tier1_genesis_dc_agent import run_tier1_yaml, run_tier1_markdown
+from maven.core import autofill, config, database, datasheet, file_parsers, tier1_extraction
 from ursa.agents.chat_agent import ChatAgent
 try:
     from ursa.util.http import inject_truststore_into_ssl
@@ -109,13 +101,16 @@ curr_dir = Path(__file__).parent
 files_dir = curr_dir / "metadata_template"
 
 # GENESIS v1.2 datacard files
-GENESIS_MISSION_DATA_CARD_BREAKDOWN = files_dir / "genesis_dc_breakdown.yaml"
-GENESIS_MISSION_DATA_CARD_MD = files_dir / "genesis_dc_v1.2_MD.md"
-GENESIS_MISSION_DATA_CARD_REFERENCE = files_dir / "genesis_dc_v1.2_reference_guide.md"
+GENESIS_DATACARD_BREAKDOWN_V2 = files_dir / "genesis_v2.0_breakdown.yaml"
+GENESIS_DATACARD_REFERENCE_V2 = files_dir / "genesis_v2.0_reference_guide.md"
+GENESIS_DATACARD_SCHEMA_V2 = files_dir / "genesis_v2.0.yaml"
+# Legacy v1.2 references (archived)
+GENESIS_MISSION_DATA_CARD_BREAKDOWN = files_dir / "genesis_v1.2_old" / "genesis_dc_v1.2_breakdown.yaml"
+GENESIS_MISSION_DATA_CARD_MD = files_dir / "genesis_v1.2_old" / "genesis_dc_v1.2_MD.md"
+GENESIS_MISSION_DATA_CARD_REFERENCE = files_dir / "genesis_v1.2_old" / "genesis_dc_v1.2_reference_guide.md"
 
-# Genesis datasheet 
-datasheet_file = files_dir / "datasheet_sections.yaml"
-SECTIONS = yaml.safe_load(datasheet_file.read_text(encoding="utf-8"))
+# Genesis datasheet - loaded from core module for consistency with CLI/MCP
+SECTIONS = datasheet.get_sections()
 
 REVIEW_SECTION_IDX = -1
 FOLLOWUP_SECTION_IDX = -2
@@ -155,462 +150,6 @@ is_remote = any(os.environ.get(x) for x in ["SSH_CONNECTION", "SSH_CLIENT", "SSH
 
 TEMP = 0.2
 
-def get_maven_dir() -> Path | None:
-    if not CONFIG_FILE.exists():
-        return None
-
-    path_str = CONFIG_FILE.read_text(encoding="utf-8").strip()
-    if not path_str:
-        return None
-
-    path = Path(path_str).expanduser()
-
-    if not path.is_dir() or not os.access(path, os.R_OK | os.W_OK | os.X_OK):
-        return None
-
-    return path
-
-
-def configure_chat_agent() -> ChatAgent:
-    # Configure model
-    llm = init_chat_model(model=os.getenv("AI_MODEL"),
-                          base_url=os.getenv("AI_API_URL"),
-                          api_key=os.getenv("AI_API_KEY"),
-                          temperature=TEMP,
-                          max_tokens=os.getenv("AI_MODEL_MAX_TOKENS")
-                          )
-    # Setup workspace and thread for conversation persistence
-    workspace = Path(get_maven_dir()) / "ursa_workspace"
-    workspace.mkdir(parents=True, exist_ok=True)
-    # Create ChatAgent with conversation state
-    chat_agent = ChatAgent(llm=llm, workspace=workspace, autosave_metrics=False)
-    return chat_agent
-
-
-def save_maven_dir(path_str: str) -> bool:
-    path = Path(path_str).expanduser()
-
-    if not path.is_dir():
-        st.error("That path is not a valid directory or does not exist.")
-        return False
-
-    if not path.is_absolute():
-        st.error("Please provide an absolute directory path.")
-        return False
-
-    if not os.access(path, os.R_OK | os.W_OK | os.X_OK):
-        st.error("You do not have read/write/access permission for that directory.")
-        return False
-
-    if path.name != MAVEN_FOLDER:
-        path = path / MAVEN_FOLDER
-    path.mkdir(parents=True, exist_ok=True)
-
-    old_dir = get_maven_dir()
-    if old_dir is not None and old_dir.resolve() != path.resolve():
-        for item in old_dir.iterdir():
-            target = path / item.name
-            if target.exists():
-                st.warning(f"Skipping move of {item.name} as it already exists in {path}.")
-                continue
-            shutil.move(str(item), str(target))
-
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(str(path.resolve()) + "\n")
-    return True
-
-
-def load_env_keys() -> None:
-    if API_KEYS_FILE.exists():
-        for line in API_KEYS_FILE.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-
-            if not line or "=" not in line:
-                return False
-
-            key, value = line.split("=", 1)
-            os.environ[key.strip()] = value.strip()
-        if (not os.environ.get("AI_API_KEY") or not os.environ.get("AI_API_URL") or 
-            not os.environ.get("AI_MODEL") or not os.environ.get("AI_MODEL_MAX_TOKENS")):
-            return False
-        return True
-    return False
-
-
-def get_db(db_path: str) -> DSI:
-    return DSI(db_path, check_same_thread=False, silence_messages=True)
-
-
-def all_question_columns() -> List[str]:
-    cols: List[str] = []
-    for section in SECTIONS:
-        for q in section["questions"]:
-            if q["id"] != "short_project_title":
-                cols.append(q["id"])
-    cols.extend(AGENT_META_COLUMNS)
-    cols.append("context_files_text")
-    cols.append("ROSY_ID")
-    cols.append("ROSY_Z_NUMBER")
-    return cols
-
-
-def make_tier1_db_name(short_title: str, only_name: bool = False) -> str:
-    cleaned = short_title.strip().lower().replace(" ", "_").replace("/", "_")
-    if only_name:
-        return f"{cleaned}_tier1.db"
-    maven_dir = get_maven_dir()
-    return str(maven_dir / f"{cleaned}_tier1.db")
-
-
-def make_tier2_db_name(short_title: str, only_name: bool = False) -> str:
-    cleaned = short_title.strip().lower().replace(" ", "_").replace("/", "_")
-    if only_name:
-        return f"{cleaned}_tier2.db"
-    maven_dir = get_maven_dir()
-    return str(maven_dir / f"{cleaned}_tier2.db")
-
-
-def get_master_db_name() -> str:
-    maven_dir = get_maven_dir()
-    return str(maven_dir / MASTER_DB_PATH)
-
-
-def create_master_db():
-    store = get_db(get_master_db_name())
-    master_dict = {"project_id": "", "project_name": "", "tier1_db_path": "",
-                   "tier2_db_path": "", "has_moved": ""}
-    store.read(master_dict, "Collection", table_name=PROJECTS_TABLE)
-    store.close()
-
-
-def create_tier1_db(db_path: str):
-    question_cols = all_question_columns()
-    project_dict = {x: [""] for x in question_cols}
-
-    store = get_db(db_path)
-    store.read(project_dict, "Collection", DATASHEET_TABLE)
-    store.close()
-
-
-def create_tier2_db(db_path: str):
-    store = get_db(db_path)
-    tier2_data_dict = {"local_data_path": "", "username": "", "hpc_system": "",
-                  "hpc_staging_space": "", "hpc_campaign_space": "", "user_group": "", 
-                  "access_permissions": "", "diana_endpoint": "", "contact_email": "", "using_ssh": ""}
-    store.read(tier2_data_dict, "Collection", table_name=TIER_2_TABLE)
-    tier2_files_dict = {"filepaths": ""}
-    store.read(tier2_files_dict, "Collection", table_name=TIER_2_FILES_TABLE)
-    store.close()
-
-
-def list_projects() -> pd.DataFrame:
-    store = get_db(get_master_db_name())
-    project_df = store.query(f"SELECT project_id, project_name FROM {PROJECTS_TABLE} ORDER BY project_id ASC", True)
-    store.close()
-    return project_df
-
-
-def get_tier1_db_path(project_id: int, only_name: bool = False) -> str:
-    store = get_db(get_master_db_name())
-    df = store.query(f"SELECT tier1_db_path FROM {PROJECTS_TABLE} WHERE project_id = {project_id}", True)
-    store.close()
-    if only_name:
-        return df.iloc[0, 0]
-    maven_dir = get_maven_dir()
-    return str(maven_dir / df.iloc[0, 0])
-
-
-def get_tier1_YAML_MD_path(project_id: int, only_name: bool = False) -> str:
-    store = get_db(get_master_db_name())
-    df = store.query(f"SELECT tier1_db_path FROM {PROJECTS_TABLE} WHERE project_id = {project_id}", True)
-    store.close()
-    if only_name:
-        return df.iloc[0, 0]
-    maven_dir = get_maven_dir()
-    return str(maven_dir / df.iloc[0, 0]).replace(".db", ".yaml")
-
-
-def get_tier2_db_path(project_id: int, only_name: bool = False) -> str:
-    store = get_db(get_master_db_name())
-    df = store.query(f"SELECT tier2_db_path FROM {PROJECTS_TABLE} WHERE project_id = {project_id}", True)
-    store.close()
-    if only_name:
-        return df.iloc[0, 0]
-    maven_dir = get_maven_dir()
-    return str(maven_dir / df.iloc[0, 0])
-
-
-def get_datasheet(qid: int, df_return=False) -> pd.DataFrame | Dict[str, Any]:
-    tier1_db = get_tier1_db_path(qid)
-
-    store = get_db(tier1_db)
-    df = store.get_table(DATASHEET_TABLE, True)
-    store.close()
-
-    if df_return:
-        return df
-    return df.iloc[0].to_dict()
-
-
-def update_datasheet(qid: int, updates: Dict[str, Any]) -> None:
-    if not updates:
-        return
-
-    tier1_db = get_tier1_db_path(qid)
-    store = get_db(tier1_db)
-
-    query = (f'UPDATE {DATASHEET_TABLE} SET ' + ", ".join(f'"{k}" = ?' for k in updates))
-    store.query(query, params=list(updates.values()))
-    store.close()
-
-
-def get_tier1_table(project_id: int, update=False, check_exists=False) -> Dict[str, pd.DataFrame] | bool:
-    tier1_db = get_tier1_db_path(project_id)
-    store = get_db(tier1_db)
-
-    curr_tables = store.list(True)
-    curr_tables = [t for t in curr_tables if t not in [DATASHEET_TABLE, FILE_POINTERS_TABLE, "filesystem", "federated"]]
-    if check_exists:
-        store.close()
-        if not curr_tables:
-            return False
-        return True
-
-    all_tbls = {}
-    for tbl in curr_tables:
-        df = store.get_table(tbl, collection=True, update=update)
-        all_tbls[tbl] = df
-    store.close()
-    return all_tbls
-
-
-def update_tier1_table(project_id: int, update_tier1_df: pd.DataFrame):
-    tier1_db = get_tier1_db_path(project_id)
-    store = get_db(tier1_db)
-    store.update(update_tier1_df)
-    store.close()
-
-
-def delete_project(qid: int) -> None:
-    tier1_path = get_tier1_db_path(qid)
-    if os.path.exists(tier1_path):
-        os.remove(tier1_path)
-
-    tier2_path = get_tier2_db_path(qid)
-    if os.path.exists(tier2_path):
-        os.remove(tier2_path)
-
-    store = get_db(get_master_db_name())
-    projects_df = store.get_table(PROJECTS_TABLE, True, True)
-
-    matching_name = projects_df.loc[projects_df["project_id"] == str(qid), "project_name"]
-    if not matching_name.empty:
-        matching_name = matching_name.iloc[0]
-    else:
-        matching_name = projects_df.loc[projects_df["project_id"] == int(qid), "project_name"].iloc[0]
-    full_proj_name = to_snake_case(matching_name)
-    datasheet_path = get_maven_dir() / (full_proj_name + DATASHEET_SUFFIX)
-    datasheet_path.unlink(missing_ok=True)
-    datacard_path = get_maven_dir() / (full_proj_name + DATACARD_SUFFIX)
-    datacard_path.unlink(missing_ok=True)
-
-    if len(projects_df) == 1:
-        store.close()
-        os.remove(get_master_db_name())
-    else:
-        projects_df["project_id"] = projects_df["project_id"].astype(int)
-        projects_df = projects_df[projects_df["project_id"] != qid]
-        store.update(projects_df)
-        store.close()
-
-
-# def get_tier1_fields() -> Tuple[Dict[str, str], Dict[str, Dict[str, str]]]:
-#     if not CARD_CLASS_BASED.is_file():
-#         st.error("Tier 1 metadata fields file does not exist")
-#         st.stop()
-
-#     all_classes = {}
-#     sv = SchemaView(CARD_CLASS_BASED)
-#     for class_name, cls in sv.all_classes().items():
-#         if cls.abstract or class_name.lower() == "anyvalue":
-#             continue
-
-#         columns = {}
-#         required_columns = []
-#         for slot in sv.class_induced_slots(class_name):
-#             if slot.name.lower() == "anyvalue":
-#                 continue
-#             columns[slot.name] = {'description': slot.description, 'required': True if slot.required else False}
-#             if slot.required:
-#                 required_columns.append(slot.name)
-#         class_dict = {"description": cls.description, "columns": columns, "required_columns": required_columns}
-#         all_classes[class_name] = class_dict
-
-#     slots_dict = {slot_name: slot.description for slot_name, slot in sv.all_slots().items()}
-
-#     return slots_dict, all_classes
-
-
-def get_tier1_fields():
-    tier1_cards = {}
-
-    datacard_dict = yaml.safe_load(GENESIS_MISSION_DATA_CARD_BREAKDOWN.read_text(encoding="utf-8"))
-
-    # creates a dict of all flattened fields whose value is if it is required or not (true/false)
-    flattened_fields = flattened_tier1_fields(datacard_dict)
-
-    # MD str
-    tier1_cards["markdown_template"] = GENESIS_MISSION_DATA_CARD_MD.read_text(encoding="utf-8")
-
-    # Reference guide str
-    tier1_cards["card_reference"] = GENESIS_MISSION_DATA_CARD_REFERENCE.read_text(encoding="utf-8")
-
-    return flattened_fields, tier1_cards, datacard_dict
-
-
-def get_conditional_info(field_path: str, yaml_dict: dict) -> dict | None:
-    """
-    Check if a field path is inside a conditional context block.
-    Returns dict with conditional info if found, None otherwise.
-    
-    The discriminator field is a SIBLING of the conditional alternative,
-    so we need to build the path correctly.
-    
-    Example:
-    field_path = "discoverability.authors.person.given_name"
-    
-    Structure:
-        authors:
-        type: <discriminator>
-        person: <conditional alternative>
-            given_name: <this field>
-            
-    Returns: {
-        "is_conditional": True,
-        "discriminator": "type",
-        "discriminator_path": "discoverability.authors.type",  # Sibling of person
-        "alternative": "person"
-    }
-    """
-    parts = field_path.split(".")
-
-    # Walk the YAML structure following the path
-    current = yaml_dict
-    path_to_here = []
-
-    for i, part in enumerate(parts):
-        path_to_here.append(part)
-
-        # Navigate into the structure
-        if isinstance(current, dict):
-            if part in current:
-                current = current[part]
-            elif "value" in current and isinstance(current["value"], dict):
-                # Step into value dict
-                current = current["value"]
-                if part in current:
-                    current = current[part]
-                else:
-                    return None
-            else:
-                return None
-        else:
-            return None
-
-        # Check if THIS level has conditional_context
-        if isinstance(current, dict) and current.get("conditional_context") == "one_of_alternatives":
-            discriminator = current.get("condition_discriminator")
-
-            # The discriminator is a SIBLING - go back to parent level
-            # parent_path is everything EXCEPT the current part
-            parent_path_parts = path_to_here[:-1]  # Remove the conditional alternative from path
-
-            # Build discriminator path: parent + discriminator name
-            discriminator_path_parts = parent_path_parts + [discriminator]
-
-            return {
-                "is_conditional": True,
-                "discriminator": discriminator,
-                "discriminator_path": ".".join(discriminator_path_parts),
-                "alternative": part,  # The current part IS the alternative name
-                "parent_path": ".".join(parent_path_parts)
-            }
-
-    return None
-
-
-def flattened_tier1_fields(yaml_dict: dict):
-    def get_children(field):
-        value = field.get("value")
-
-        if isinstance(value, dict):
-            return value
-        if isinstance(value, list):
-            children = {}
-            for item in value:
-                if isinstance(item, dict):
-                    children.update(item)
-            return children
-
-        return {}
-
-    def walk(field, path, result, in_conditional_block=False):
-        children = get_children(field)
-
-        # This is an actual field.
-        if not children:
-            # If inside a conditional block, mark as not required at UI level
-
-            result[path] = field.get("required", False)
-            return
-            # if in_conditional_block:
-            #     result[path] = False  # ← Don't validate conditionally required fields at UI level
-            # else:
-            #     result[path] = field.get("required", False)
-            # return
-
-        # Check if this field is a conditional alternative
-        is_conditional = field.get("conditional_context") == "one_of_alternatives" 
-        
-        for key, child in children.items():
-            child_path = f"{path}.{key}"
-            if isinstance(child, dict):
-                walk(child, child_path, result, is_conditional or in_conditional_block)
-            else:
-                result[child_path] = False
-
-    result = {}
-    for key, field_data in yaml_dict.items():
-        walk(field_data, key, result)
-    return result
-
-
-def extract_text_from_pdf(file) -> str:
-    reader = pypdf.PdfReader(file)
-    chunks = []
-    for page in reader.pages:
-        chunks.append(page.extract_text() or "")
-    return "\n".join(chunks)
-
-
-def extract_text_from_docx(file) -> str:
-    doc = docx.Document(file)
-    return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
-
-
-def extract_text_from_pptx(file_path: str) -> str:
-    prs = Presentation(file_path)
-    text_parts = []
-
-    for slide_number, slide in enumerate(prs.slides, start=1):
-        text_parts.append(f"--- Slide {slide_number} ---")
-
-        for shape in slide.shapes:
-            if hasattr(shape, "text") and shape.text.strip():
-                text_parts.append(shape.text.strip())
-
-    return "\n".join(text_parts)
-
 
 def parse_uploaded_context_files(uploaded_files) -> str:
     combined = []
@@ -621,13 +160,13 @@ def parse_uploaded_context_files(uploaded_files) -> str:
 
         try:
             if suffix == ".pdf":
-                text = extract_text_from_pdf(context_file)
+                text = file_parsers.extract_text_from_pdf(context_file)
             elif suffix == ".docx":
-                text = extract_text_from_docx(context_file)
+                text = file_parsers.extract_text_from_docx(context_file)
             elif suffix in [".md", ".txt"]:
                 text = context_file.getvalue().decode("utf-8")
             elif suffix == ".pptx":
-                text = extract_text_from_pptx(context_file)
+                text = file_parsers.extract_text_from_pptx(context_file)
             else:
                 continue
 
@@ -671,56 +210,9 @@ def parse_uploaded_t2_files(uploaded_files) -> dict:
     return combined
 
 
-def generate_datasheet_pdf(df: pd.DataFrame, output_pdf: str):
-    row = df.iloc[0]
-
-    doc = SimpleDocTemplate(output_pdf, pagesize=letter)
-    styles = getSampleStyleSheet()
-    elements = []
-
-    for section in SECTIONS:
-        if section["section_idx"] != 0:
-            elements.append(Paragraph(str(section["section_idx"]) + ". " + section["title"], styles["Heading1"]))
-            elements.append(Spacer(1, 12))
-
-        for q in section["questions"]:
-            qid = q["id"]
-
-            if qid not in row.index:
-                continue
-            if section["section_idx"] == 0 and qid not in ["project_name", "ald", "primary_contact", "data_owner", "classification"]:
-                continue
-
-            answer = row[qid]
-
-            if pd.isna(answer) or str(answer).strip() == "":
-                answer = "Not provided"
-
-            question_label = html.escape(str(q["label"]))
-            question_style = ParagraphStyle("QuestionStyle", parent=styles["BodyText"], fontSize=12, leading=15)
-            answer_text = html.escape(str(answer))
-
-            if section["section_idx"] != 0:
-                elements.append(Paragraph(f"<b>{qid[1:]}. {question_label}</b>", question_style))
-                elements.append(Paragraph(answer_text, styles["BodyText"]))
-            else:
-                if qid == "classification" and pd.notna(row["ROSY_ID"]) and pd.notna(row["ROSY_Z_NUMBER"]):
-                    elements.append(Paragraph(f"<b>{question_label}</b>: {answer_text}", question_style))
-                    elements.append(Spacer(1, 12))
-                    elements.append(Paragraph(f"<b>ROSY ID</b>: {html.escape(str(row["ROSY_ID"]))}", question_style))
-                    elements.append(Paragraph(f"<b>Z# for ROSY ID</b>: {html.escape(str(row["ROSY_Z_NUMBER"]))}", question_style))
-                else:
-                    elements.append(Paragraph(f"<b>{question_label}</b>: {answer_text}", question_style))
-
-            elements.append(Spacer(1, 12))
-
-        elements.append(Spacer(1, 18))
-
-    doc.build(elements)
-
 
 def generate_tier1_datacard(qid: int, output_file: str, data_pointer = None):
-    tier1_tbls = get_tier1_table(qid)
+    tier1_tbls = database.get_tier1_table(qid)
     flattened_fields_dict = tier1_tbls[TIER1_YAML_TABLE].iloc[0].to_dict()
     
     yaml_portion = {}
@@ -762,22 +254,6 @@ def has_text(val: Any) -> bool:
 
 def is_required(q: Dict[str, Any]) -> bool:
     return q.get("required", True)
-
-
-def to_snake_case(text: str) -> str:
-    # Separate acronyms from normal words:
-    # "HTTPServer" -> "HTTP_Server"
-    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", text)
-
-    # Separate lowercase letters or numbers from capitals:
-    # "sensorData" -> "sensor_Data"
-    text = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", text)
-
-    # Replace whitespace, hyphens, punctuation, etc. with one underscore
-    text = re.sub(r"[^A-Za-z0-9]+", "_", text)
-
-    # Remove leading/trailing underscores and normalize case
-    return text.strip("_").lower()
 
 
 def section_complete(section_idx: int, row: Dict[str, Any]) -> Tuple[bool, List[str]]:
@@ -1022,15 +498,15 @@ def apply_section_updates(section_idx: int, qid_token: str) -> Dict[str, Any]:
             if col == "short_project_title" and token != "draft":
                 project_id = int(qid_token[3:]) # qid3 or qid33
                 # compare t1 db names, not full paths
-                curr_tier1_name = get_tier1_db_path(project_id, True)
-                new_tier1_name = make_tier1_db_name(val, True)
+                curr_tier1_name = database.get_tier1_db_path(project_id, True)
+                new_tier1_name = database.make_tier1_db_name(val, True)
 
                 if curr_tier1_name != new_tier1_name:
                     # make new tier2 name as well
-                    tier2_db_path = get_tier2_db_path(project_id)
-                    new_tier2_name = make_tier2_db_name(val, True)
+                    tier2_db_path = database.get_tier2_db_path(project_id)
+                    new_tier2_name = database.make_tier2_db_name(val, True)
 
-                    store = get_db(get_master_db_name())
+                    store = database.get_db(database.get_master_db_name())
 
                     # if changed, check that new short title is not same as current ones
                     df = store.query(f"SELECT tier1_db_path FROM {PROJECTS_TABLE} WHERE project_id != {project_id}", True)
@@ -1045,14 +521,14 @@ def apply_section_updates(section_idx: int, qid_token: str) -> Dict[str, Any]:
                     store.update(this_project)
                     store.close()
 
-                    new_tier1_path = make_tier1_db_name(val)
-                    tier1_db_path = str(get_maven_dir() / curr_tier1_name)
+                    new_tier1_path = database.make_tier1_db_name(val)
+                    tier1_db_path = str(config.get_maven_dir() / curr_tier1_name)
                     shutil.copy2(tier1_db_path, new_tier1_path)
                     os.remove(tier1_db_path)
 
                     # check if tier2 db exists and only then copy
                     if os.path.exists(tier2_db_path):
-                        new_tier2_path = make_tier2_db_name(val)
+                        new_tier2_path = database.make_tier2_db_name(val)
                         shutil.copy2(tier2_db_path, new_tier2_path)
                         os.remove(tier2_db_path)
 
@@ -1189,7 +665,7 @@ def render_section(section_idx: int, row: Dict[str, Any], qid_token: str) -> Non
             value = row.get(col, "") or ""
             if col == "short_project_title" and qid_token != "draft":
                 project_id = int(qid_token[3:]) # qid3 or qid33
-                value = get_tier1_db_path(project_id, True).removesuffix("_tier1.db")
+                value = database.get_tier1_db_path(project_id, True).removesuffix("_tier1.db")
             st.text_area(label, value=value,
                          key=key, height=height, label_visibility="collapsed")
 
@@ -1203,12 +679,12 @@ def commit_section0_and_create_row(section0_row: Dict[str, Any]) -> int:
     section0_row["project_name"] = section0_row["project_name"].upper()
 
     short_title = section0_row["short_project_title"]
-    tier1_db_path = make_tier1_db_name(short_title)
-    create_tier1_db(tier1_db_path)
+    tier1_db_path = database.make_tier1_db_name(short_title)
+    database.create_tier1_db(tier1_db_path, SECTIONS)
 
-    tier1_db_name = make_tier1_db_name(short_title, True)
+    tier1_db_name = database.make_tier1_db_name(short_title, True)
     # do not make file, but add path to the projects table
-    tier2_db_name = make_tier2_db_name(short_title, True)
+    tier2_db_name = database.make_tier2_db_name(short_title, True)
 
     updates0 = {
         q["id"]: section0_row.get(q["id"], "")
@@ -1219,11 +695,11 @@ def commit_section0_and_create_row(section0_row: Dict[str, Any]) -> int:
     if "context_files_text" in section0_row:
         updates0["context_files_text"] = section0_row["context_files_text"]
 
-    project_store = get_db(tier1_db_path)
+    project_store = database.get_db(tier1_db_path)
     project_store.read(updates0, "Collection", table_name=DATASHEET_TABLE)
     project_store.close()
 
-    master_store = get_db(get_master_db_name())
+    master_store = database.get_db(database.get_master_db_name())
     df = master_store.query(f"SELECT project_id FROM {PROJECTS_TABLE} ORDER BY project_id DESC LIMIT 1;", True)
     curr_proj_id = 1 if df.empty else int(df.iloc[0, 0]) + 1
 
@@ -1236,9 +712,9 @@ def commit_section0_and_create_row(section0_row: Dict[str, Any]) -> int:
 
 
 def render_autofill_review(row: Dict[str, Any]) -> None:    
-    meta = load_agent_meta(row)
+    meta = autofill.load_agent_meta(row)
     payload = {"fields": meta.get("fields", {})}
-    summary = summarize_autofill(payload, SECTIONS)
+    summary = autofill.summarize_autofill(payload, SECTIONS)
 
     source = meta.get("last_source", "Heuristic Autofill")
     st.write(f'## {source.replace("_", " ").title()} Review')
@@ -1279,8 +755,8 @@ def render_autofill_review(row: Dict[str, Any]) -> None:
 
 def render_followup_form(row: Dict[str, Any], qid: int) -> None:
     st.subheader("Follow-Up Clarifications")
-    meta = load_agent_meta(row)
-    questions = meta.get("followup_questions") or build_followup_questions(
+    meta = autofill.load_agent_meta(row)
+    questions = meta.get("followup_questions") or autofill.build_followup_questions(
         row,
         {"fields": meta.get("fields", {})},
         SECTIONS,
@@ -1320,21 +796,20 @@ def route_after_autofill(row: Dict[str, Any]) -> int:
 
 
 def run_initial_autofill_for_project(chat_agent: ChatAgent, qid: int) -> Dict[str, Any]:
-    row = get_datasheet(qid)
-    payload = run_initial_autofill(chat_agent, row, SECTIONS)
-    updates, _ = merge_autofill_result(
-        row,
-        payload,
-        ALL_QUESTIONS,
-        previous_meta=load_agent_meta(row),
+    """Run initial autofill using core library (interactive mode for UI)."""
+    result = autofill.run_initial_autofill(
+        project_id=qid,
+        sections=SECTIONS,
+        interactive=True,  # UI always runs in interactive mode
+        chat_agent=chat_agent
     )
-    update_datasheet(qid, updates)
-    return get_datasheet(qid)
+    return database.get_datasheet(qid)
 
 
 def run_followup_autofill_for_project(chat_agent: ChatAgent, qid: int, clarifications: Dict[str, str]) -> Dict[str, Any]:
-    row = get_datasheet(qid)
-
+    """Run followup autofill using core library."""
+    # Save clarifications to database
+    row = database.get_datasheet(qid)
     existing = {}
     current = row.get("user_clarifications", "")
     if isinstance(current, str) and current.strip():
@@ -1343,17 +818,16 @@ def run_followup_autofill_for_project(chat_agent: ChatAgent, qid: int, clarifica
         except json.JSONDecodeError:
             existing = {}
     existing.update(clarifications)
-    payload = run_followup_autofill(chat_agent, row, clarifications, SECTIONS)
-    updates, _ = merge_autofill_result(
-        row,
-        payload,
-        ALL_QUESTIONS,
-        previous_meta=load_agent_meta(row),
+    database.update_datasheet(qid, {"user_clarifications": json.dumps(existing, indent=2, sort_keys=True)})
+
+    # Run followup autofill
+    result = autofill.run_followup_autofill(
+        project_id=qid,
+        clarifications=clarifications,
+        sections=SECTIONS,
+        chat_agent=chat_agent
     )
-    updates["user_clarifications"] = json.dumps(
-        existing, indent=2, sort_keys=True)
-    update_datasheet(qid, updates)
-    return get_datasheet(qid)
+    return database.get_datasheet(qid)
 
 
 def rebuild_yaml_structure(flattened_keys_dict):
@@ -1442,7 +916,7 @@ def update_short_project_title_dialog(qid: int, short_proj_name: str, hpc_campai
     st.subheader(f"The project '{short_proj_name}' already exists in '{hpc_campaign}'")
     st.write("Update the Short Descriptive Title by adding a suffix such as '_1' or entering a new short name.")
 
-    curr_short_name = get_tier1_db_path(qid, True).removesuffix("_tier1.db")
+    curr_short_name = database.get_tier1_db_path(qid, True).removesuffix("_tier1.db")
     short_title_input = st.text_input("Short Project Title", value=curr_short_name)
 
     if st.button("Save", type="primary", width="stretch"):
@@ -1454,13 +928,13 @@ def update_short_project_title_dialog(qid: int, short_proj_name: str, hpc_campai
             st.error("Short Project Title cannot be the same.")
             st.stop()
 
-        curr_tier1_path = get_tier1_db_path(qid)
-        curr_tier2_path = get_tier2_db_path(qid)
+        curr_tier1_path = database.get_tier1_db_path(qid)
+        curr_tier2_path = database.get_tier2_db_path(qid)
 
-        new_tier1_name = make_tier1_db_name(cleaned_name, True)
-        new_tier2_name = make_tier2_db_name(cleaned_name, True)
+        new_tier1_name = database.make_tier1_db_name(cleaned_name, True)
+        new_tier2_name = database.make_tier2_db_name(cleaned_name, True)
 
-        store = get_db(get_master_db_name())
+        store = database.get_db(database.get_master_db_name())
 
         # check that new short title is not same as current local ones
         df = store.query(f"SELECT tier1_db_path FROM {PROJECTS_TABLE} WHERE project_id != {qid}", True)
@@ -1476,8 +950,8 @@ def update_short_project_title_dialog(qid: int, short_proj_name: str, hpc_campai
         store.update(this_project)
         store.close()
 
-        new_tier1_path = make_tier1_db_name(cleaned_name)
-        new_tier2_path = make_tier2_db_name(cleaned_name)
+        new_tier1_path = database.make_tier1_db_name(cleaned_name)
+        new_tier2_path = database.make_tier2_db_name(cleaned_name)
 
 
         shutil.copy2(curr_tier1_path, new_tier1_path)
@@ -1495,14 +969,16 @@ def update_short_project_title_dialog(qid: int, short_proj_name: str, hpc_campai
 def update_maven_dir_dialog():
     st.write("Enter a directory where MAVEN should store all metadata databases.")
 
-    curr_dir = get_maven_dir()
+    curr_dir = config.get_maven_dir()
     dir_input = st.text_input("MAVEN Directory", value=curr_dir, key="update_maven_dir")
 
     if st.button("Save", type="primary", width="stretch"):
-        if save_maven_dir(dir_input):
+        success, error = config.save_maven_dir(dir_input)
+        if success:
             st.success("MAVEN Directory saved.")
             st.rerun()
-
+        else:
+            st.error(error)
 
 @st.dialog("Update AI API Info", width="medium")
 def update_api_info_dialog():
@@ -1521,7 +997,7 @@ def update_api_info_dialog():
                 st.error("Please enter an AI API Key and Base URL")
                 st.stop()
 
-        if get_maven_dir():
+        if config.get_maven_dir():
             st.session_state.api_variables = [api_key_input.strip(), api_url_input.strip()]
             st.session_state.update_ai_info_screen = False
             st.session_state.select_model_screen = True
@@ -1560,7 +1036,7 @@ def update_ai_model_dialog():
             st.error("Please select an AI Model.")
             st.stop()
         
-        if get_maven_dir():
+        if config.get_maven_dir():
             API_KEYS_FILE.write_text(
                 f"AI_API_KEY={key}\n"
                 f"AI_API_URL={url}\n"
@@ -1571,7 +1047,7 @@ def update_ai_model_dialog():
             st.session_state.api_variables = []
             st.session_state.select_model_screen = False
             st.session_state.update_ai_info_screen = False
-            load_env_keys()
+            config.load_env_keys()
             st.rerun()
 
 
@@ -1604,13 +1080,13 @@ def confirm_markdown_valid_dialog():
 
     with confirm_col:
         if st.button("Confirm", key="confirm_submit_markdown_btn", type="primary", width="stretch"):
-            store = get_db(get_master_db_name())
+            store = database.get_db(database.get_master_db_name())
             long_proj_name = store.query(f"SELECT project_name FROM {PROJECTS_TABLE} WHERE project_id = {qid}",
                                     True).iloc[0,0].strip()
             store.close()
 
-            datacard_name = to_snake_case(long_proj_name) + DATACARD_SUFFIX
-            generate_tier1_datacard(qid, str(get_maven_dir() / datacard_name))
+            datacard_name = database.to_snake_case(long_proj_name) + DATACARD_SUFFIX
+            generate_tier1_datacard(qid, str(config.get_maven_dir() / datacard_name))
 
             st.session_state.screen = "tier2"
             st.session_state.render_t1_markdown = False
@@ -1684,7 +1160,7 @@ def render_tier1_yaml_form(qid, curr_tables, tier1_cards):
                             field_req = ""
 
                             # Check if field is part of a conditional block
-                            conditional_info = get_conditional_info(widget_key, datacard_dict)  
+                            conditional_info = database.get_conditional_info(widget_key, datacard_dict)  
 
                             if conditional_info and conditional_info["is_conditional"]:
                                 # Get discriminator value to see if this alternative is selected
@@ -1826,10 +1302,10 @@ def render_tier1_yaml_form(qid, curr_tables, tier1_cards):
             st.session_state.invalid_fields = []
             try:
                 tier1_df = pd.DataFrame([updated_values])
-                update_tier1_table(qid, tier1_df)
+                database.update_tier1_table(qid, tier1_df)
             except Exception:
-                tier1_db = get_tier1_db_path(qid)
-                store = get_db(tier1_db)
+                tier1_db = database.get_tier1_db_path(qid)
+                store = database.get_db(tier1_db)
                 store.read(updated_values, "Collection", TIER1_YAML_TABLE)
                 store.close()
 
@@ -1840,9 +1316,9 @@ def render_tier1_yaml_form(qid, curr_tables, tier1_cards):
                             ai_model_error_msg = None
                             tier1_yaml_df = pd.DataFrame([updated_values])
                             try:
-                                all_tier1_dicts = run_tier1_markdown(CHAT_AGENT, tier1_yaml_df, tier1_cards)
-                                tier1_db_path = get_tier1_db_path(qid)
-                                store = get_db(tier1_db_path)
+                                all_tier1_dicts = tier1_extraction.run_tier1_markdown(CHAT_AGENT, tier1_yaml_df, tier1_cards)
+                                tier1_db_path = database.get_tier1_db_path(qid)
+                                store = database.get_db(tier1_db_path)
                                 for tier1_table_name, tier1_dict in all_tier1_dicts.items():
                                     store.read(tier1_dict, "Collection", tier1_table_name)
                                 store.close()
@@ -1939,14 +1415,14 @@ if "t2_uploader_version" not in st.session_state:
 if "bashrc_path" not in st.session_state:
     st.session_state.bashrc_path = None
 
-if get_maven_dir() is None:
+if config.get_maven_dir() is None:
     st.title("Welcome to the MAVEN App")
     st.write("Enter a space to create a directory store metadata databases and AI API variables.")
 
     st.write("MAVEN Directory")
     st.caption("Location where a directory will be created that stores all metadata files")
     dir_input = st.text_input("MAVEN Directory", placeholder="/path/to/maven/projects", label_visibility="collapsed")
-    api_keys_exist = load_env_keys()
+    api_keys_exist = config.load_env_keys()
     if not api_keys_exist:
         st.write("AI API Key")
         st.caption("Secret token to access an LLM provider's API")
@@ -1963,7 +1439,8 @@ if get_maven_dir() is None:
                 st.error("Please enter an API key and its base URL")
                 st.stop()
 
-        if save_maven_dir(dir_input):
+        success, error = config.save_maven_dir(dir_input)
+        if success:
             if not api_keys_exist:
                 st.session_state.api_variables = [api_key_input.strip(), api_url_input.strip()]
                 st.session_state.select_model_screen = True
@@ -1971,10 +1448,11 @@ if get_maven_dir() is None:
             else:
                 st.success("Directory saved.")
             st.rerun()
-
+        else:
+            st.error(error)
     st.stop()
 
-loaded_keys = load_env_keys()
+loaded_keys = config.load_env_keys()
 if not loaded_keys:
     aim_left, aim_mid, aim_right = st.columns([0.5, 3.6, 0.5], width='stretch')
     with aim_mid:
@@ -2015,7 +1493,7 @@ if not loaded_keys:
                     st.error("Please enter an API key and its base URL")
                     st.stop()
 
-                if get_maven_dir():
+                if config.get_maven_dir():
                     st.session_state.api_variables = [api_key_input.strip(), api_url_input.strip()]
                     st.session_state.select_model_screen = True
                     st.success("API variables saved.")
@@ -2049,7 +1527,7 @@ if not loaded_keys:
                     st.error("Please select an AI Model.")
                     st.stop()
                 
-                if get_maven_dir():
+                if config.get_maven_dir():
                     API_KEYS_FILE.write_text(
                         f"AI_API_KEY={key}\n"
                         f"AI_API_URL={url}\n"
@@ -2069,8 +1547,8 @@ if st.session_state.update_ai_info_screen:
     update_api_info_dialog()
 
 
-create_master_db()
-CHAT_AGENT = configure_chat_agent()
+database.create_master_db()
+CHAT_AGENT = config.configure_chat_agent()
 
 
 if st.session_state.active_qid is not None or st.session_state.draft_mode:
@@ -2085,7 +1563,7 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
                 sec = int(st.session_state.section_idx)
                 if sec in ALL_SECTION_IDXS:
                     updates = apply_section_updates(sec, token)
-                    update_datasheet(qid, updates)
+                    database.update_datasheet(qid, updates)
     
             st.session_state.active_qid = None
             st.session_state.section_idx = 0
@@ -2109,7 +1587,7 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
             sec = int(st.session_state.section_idx)
             if sec in ALL_SECTION_IDXS:
                 updates = apply_section_updates(sec, token)
-                update_datasheet(qid, updates)
+                database.update_datasheet(qid, updates)
             clear_context_file_state(token)
         clear_context_file_state("draft")
 
@@ -2147,7 +1625,7 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
     else:
         qid = int(st.session_state.active_qid)
         token = _qid_token(qid)
-        row_latest = get_datasheet(qid)
+        row_latest = database.get_datasheet(qid)
         max_unlocked = accessed_section_idx(row_latest, "max")
 
         # Section 0 separated
@@ -2160,7 +1638,7 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
             if st.session_state.section_idx in ALL_SECTION_IDXS:
                 updates = apply_section_updates(
                     st.session_state.section_idx, token)
-                update_datasheet(qid, updates)
+                database.update_datasheet(qid, updates)
             st.session_state.section_idx = 0
             st.session_state._scroll_to_top = True
             st.session_state.render_t1_markdown = False
@@ -2189,7 +1667,7 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
                         if st.session_state.section_idx in ALL_SECTION_IDXS:
                             updates = apply_section_updates(
                                 st.session_state.section_idx, token)
-                            update_datasheet(qid, updates)
+                            database.update_datasheet(qid, updates)
                         st.session_state.section_idx = idx
                         st.session_state._scroll_to_top = True
                         st.session_state.render_t1_markdown = False
@@ -2208,20 +1686,20 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
     if st.session_state.active_qid is None:
         is_metadata_btn_disabled = True
     else:
-        all_data = get_datasheet(qid)
+        all_data = database.get_datasheet(qid)
         if any(not section_complete(idx, all_data)[0] for idx in ALL_SECTION_IDXS):
             is_metadata_btn_disabled = True
         else:
             qid = int(st.session_state.active_qid)
-            if not get_tier1_table(qid, check_exists=True):
+            if not database.get_tier1_table(qid, check_exists=True):
                 is_metadata_btn_disabled = True
 
     if st.session_state.active_qid is None:
         t2_exists = False
     else:
-        t2_exists = Path(get_tier2_db_path(qid)).is_file()
+        t2_exists = Path(database.get_tier2_db_path(qid)).is_file()
 
-    t1_btn_prefix = "" if is_metadata_btn_disabled or not t2_exists or len(get_tier1_table(qid)) != 2 else "✅ "
+    t1_btn_prefix = "" if is_metadata_btn_disabled or not t2_exists or len(database.get_tier1_table(qid)) != 2 else "✅ "
     if st.sidebar.button(f"{t1_btn_prefix}Findability Metadata", disabled=is_metadata_btn_disabled, width="stretch",
                         help="First fill out datasheet sections" if is_metadata_btn_disabled else ""):
         st.session_state.screen = "tier1"
@@ -2304,7 +1782,7 @@ if st.session_state.screen == "datasheet":
                 st.session_state.update_ai_info_screen = False
                 st.rerun()
 
-            rows = list_projects()
+            rows = database.list_projects()
             if not rows.empty:
                 st.divider()
 
@@ -2318,18 +1796,18 @@ if st.session_state.screen == "datasheet":
                         if st.button(pname, key=f"pick_{qid}", width="stretch"):
                             st.session_state.draft_mode = False
                             try:
-                                row = get_datasheet(qid)
+                                row = database.get_datasheet(qid)
                                 target = accessed_section_idx(row, "first")
                                 go_to_section(qid, target)
                                 st.session_state.jumped_once[qid] = True
                             except Exception:
-                                delete_project(qid)
+                                database.delete_project(qid)
                                 st.session_state.active_qid = None
                                 st.session_state.section_idx = 0
 
-                            if os.path.exists(get_tier2_db_path(qid)): # if t2 db exists, go to that screen
+                            if os.path.exists(database.get_tier2_db_path(qid)): # if t2 db exists, go to that screen
                                 st.session_state.screen = "tier2"
-                            elif get_tier1_table(qid, check_exists=True): # if t1 tables (not datacard) exist, go to that screen
+                            elif database.get_tier1_table(qid, check_exists=True): # if t1 tables (not datacard) exist, go to that screen
                                 st.session_state.screen = "tier1"
                             else: # else default to datasheet screens
                                 st.session_state.screen = "datasheet"
@@ -2353,7 +1831,7 @@ if st.session_state.screen == "datasheet":
 
                         with confirm_col:
                             if st.button("Yes, delete", key=f"confirm_delete_{qid}", type="primary", width="stretch"):
-                                delete_project(qid)
+                                database.delete_project(qid)
 
                                 if st.session_state.active_qid == qid:
                                     st.session_state.active_qid = None
@@ -2387,7 +1865,7 @@ if st.session_state.screen == "datasheet":
         active_qid = int(active_qid)
         token = _qid_token(active_qid)
 
-        row = get_datasheet(active_qid)
+        row = database.get_datasheet(active_qid)
         if not row:
             st.session_state.active_qid = None
             st.session_state.section_idx = 0
@@ -2414,7 +1892,7 @@ if st.session_state.screen == "datasheet":
     # -----------------------------
     completed = 0
     if st.session_state.active_qid is not None:
-        latest_row = get_datasheet(int(st.session_state.active_qid))
+        latest_row = database.get_datasheet(int(st.session_state.active_qid))
         for idx in ALL_SECTION_IDXS[1:]:
             ok, _ = section_complete(idx, latest_row)
             if ok:
@@ -2454,7 +1932,7 @@ if st.session_state.screen == "datasheet":
                 qid = int(st.session_state.active_qid)
                 if section_idx in ALL_SECTION_IDXS:
                     updates = apply_section_updates(section_idx, token)
-                    update_datasheet(qid, updates)
+                    database.update_datasheet(qid, updates)
                     target = max(0, section_idx - 1)
                 elif section_idx == FOLLOWUP_SECTION_IDX:
                     target = REVIEW_SECTION_IDX
@@ -2469,7 +1947,7 @@ if st.session_state.screen == "datasheet":
             if st.button("💾 Save", width="stretch"):
                 qid = int(st.session_state.active_qid)
                 updates = apply_section_updates(section_idx, token)
-                update_datasheet(qid, updates)
+                database.update_datasheet(qid, updates)
                 st.success("Saved changes")
 
     with next_col:
@@ -2489,9 +1967,9 @@ if st.session_state.screen == "datasheet":
                 updates0 = apply_section_updates(0, "draft")
                 st.session_state.draft_answers.update(updates0)
 
-                short_name = make_tier1_db_name(st.session_state.draft_answers.get("short_project_title", ""), True).removesuffix("_tier1.db")
+                short_name = database.make_tier1_db_name(st.session_state.draft_answers.get("short_project_title", ""), True).removesuffix("_tier1.db")
 
-                temp_store = get_db(get_master_db_name())
+                temp_store =database.get_db(database.get_master_db_name())
                 df = temp_store.query(f"SELECT tier1_db_path FROM {PROJECTS_TABLE}", True)
                 curr_proj_list = df["tier1_db_path"].str.removesuffix("_tier1.db").tolist()
                 if short_name in curr_proj_list:
@@ -2534,7 +2012,7 @@ if st.session_state.screen == "datasheet":
                     st.stop()
 
                 st.session_state.active_qid = new_id
-                meta = load_agent_meta(row_after_autofill)
+                meta = autofill.load_agent_meta(row_after_autofill)
                 st.session_state.section_idx = (
                     REVIEW_SECTION_IDX
                     if meta.get("fields")
@@ -2546,14 +2024,14 @@ if st.session_state.screen == "datasheet":
                 st.session_state._scroll_to_top = True
                 st.rerun()
             elif section_idx == REVIEW_SECTION_IDX:
-                meta = load_agent_meta(row)
+                meta = autofill.load_agent_meta(row)
                 followups = meta.get("followup_questions", [])
                 st.session_state.section_idx = (FOLLOWUP_SECTION_IDX if followups else route_after_autofill(row))
                 st.session_state._scroll_to_top = True
                 st.rerun()
             elif section_idx == FOLLOWUP_SECTION_IDX:
                 qid = int(st.session_state.active_qid)
-                questions = load_agent_meta(row).get("followup_questions", [])
+                questions = autofill.load_agent_meta(row).get("followup_questions", [])
                 clarifications = collect_followup_answers(qid, questions)
                 with st.spinner("Applying clarifications. May take a few minutes..."):
                     ai_model_error_msg = None
@@ -2574,9 +2052,9 @@ if st.session_state.screen == "datasheet":
             else:
                 qid = int(st.session_state.active_qid)
                 updates = apply_section_updates(section_idx, token)
-                update_datasheet(qid, updates)
+                database.update_datasheet(qid, updates)
 
-                datasheet_df = get_datasheet(qid, True)
+                datasheet_df = database.get_datasheet(qid, True)
                 row2 = datasheet_df.iloc[0].to_dict()
                 ok, missing = section_complete(section_idx, row2)
                 if not ok:
@@ -2606,15 +2084,15 @@ if st.session_state.screen == "datasheet":
 
                 # go to tier 1 screen
                 else:
-                    full_name = to_snake_case(datasheet_df["project_name"].iloc[0].strip()) + DATASHEET_SUFFIX
-                    generate_datasheet_pdf(datasheet_df, str(get_maven_dir() / full_name))
+                    full_name = database.to_snake_case(datasheet_df["project_name"].iloc[0].strip()) + DATASHEET_SUFFIX
+                    datasheet.generate_datasheet_pdf(datasheet_df, str(config.get_maven_dir() / full_name))
 
-                    if not get_tier1_table(qid, check_exists=True): # run ai agent
-                        flattened_fields, tier1_cards, datacard_dict = get_tier1_fields()
+                    if not database.get_tier1_table(qid, check_exists=True): # run ai agent
+                        flattened_fields, tier1_cards, datacard_dict = database.get_tier1_fields()
                         with st.spinner("Populating Findability Metadata (YAML Portion). May take a few minutes..."):
                             ai_model_error_msg = None
                             try:
-                                all_tier1_dicts = run_tier1_yaml(CHAT_AGENT, datasheet_df, datacard_dict, tier1_cards, flattened_fields)
+                                all_tier1_dicts = tier1_extraction.run_tier1_yaml(CHAT_AGENT, datasheet_df, datacard_dict, tier1_cards, flattened_fields)
                             except Exception as e:
                                 ai_model_error_msg = str(e)
                         if ai_model_error_msg is not None:
@@ -2631,8 +2109,8 @@ if st.session_state.screen == "datasheet":
                             else:
                                 st.error("Unexpected response from AI model. Try a different model or verify your API key and connection.")
                             st.stop()
-                        tier1_db_path = get_tier1_db_path(qid)
-                        store = get_db(tier1_db_path)
+                        tier1_db_path = database.get_tier1_db_path(qid)
+                        store = database.get_db(tier1_db_path)
 
                         for tier1_table_name, tier1_dict in all_tier1_dicts.items():
                             store.read(tier1_dict, "Collection", tier1_table_name)
@@ -2655,9 +2133,9 @@ elif st.session_state.screen == "tier1":
         st.stop()
 
     qid = int(st.session_state.active_qid)
-    flattened_fields, tier1_cards, datacard_dict = get_tier1_fields()
-    curr_tables = get_tier1_table(qid, update=True)
-    datasheet_df = get_datasheet(qid, df_return=True)
+    flattened_fields, tier1_cards, datacard_dict = database.get_tier1_fields()
+    curr_tables = database.get_tier1_table(qid, update=True)
+    datasheet_df = database.get_datasheet(qid, df_return=True)
 
     if not st.session_state.render_t1_markdown: # Render YAML
         
@@ -2667,7 +2145,7 @@ elif st.session_state.screen == "tier1":
 
         if not curr_tables: # no tier 1 yaml or markdown table
             if datasheet_df.empty: # no datasheet data so go home
-                delete_project(qid)
+                database.delete_project(qid)
                 st.session_state.active_qid = None
                 st.session_state.section_idx = 0
                 st.session_state.screen = "datasheet"
@@ -2678,7 +2156,7 @@ elif st.session_state.screen == "tier1":
                 with st.spinner("Populating Findability Metadata (YAML Portion). May take a few minutes..."):
                     ai_model_error_msg = None
                     try:
-                        all_tier1_dicts = run_tier1_yaml(CHAT_AGENT, datasheet_df, datacard_dict, tier1_cards, flattened_fields)
+                        all_tier1_dicts = tier1_extraction.run_tier1_yaml(CHAT_AGENT, datasheet_df, datacard_dict, tier1_cards, flattened_fields)
                     except Exception as e:
                         ai_model_error_msg = str(e)
                 if ai_model_error_msg is not None:
@@ -2695,8 +2173,8 @@ elif st.session_state.screen == "tier1":
                     else:
                         st.error("Unexpected response from AI model. Try a different model or verify your API key and connection.")
                     st.stop()
-                tier1_db_path = get_tier1_db_path(qid)
-                store = get_db(tier1_db_path)
+                tier1_db_path = database.get_tier1_db_path(qid)
+                store = database.get_db(tier1_db_path)
                 for tier1_table_name, tier1_dict in all_tier1_dicts.items():
                     store.read(tier1_dict, "Collection", tier1_table_name)
                 store.close()
@@ -2775,7 +2253,7 @@ elif st.session_state.screen == "tier1":
             with st.spinner("Populating Findability Metadata (YAML Portion). May take a few minutes..."):
                 ai_model_error_msg = None
                 try:
-                    all_tier1_dicts = run_tier1_yaml(CHAT_AGENT, datasheet_df, datacard_dict, tier1_cards, flattened_fields)
+                    all_tier1_dicts = tier1_extraction.run_tier1_yaml(CHAT_AGENT, datasheet_df, datacard_dict, tier1_cards, flattened_fields)
                 except Exception as e:
                     ai_model_error_msg = str(e)
             if ai_model_error_msg is not None:
@@ -2786,8 +2264,8 @@ elif st.session_state.screen == "tier1":
                     st.exception(ai_model_error_msg)
                 st.stop()
 
-            tier1_db_path = get_tier1_db_path(qid)
-            store = get_db(tier1_db_path)
+            tier1_db_path = database.get_tier1_db_path(qid)
+            store = database.get_db(tier1_db_path)
             for tier1_table_name, tier1_dict in all_tier1_dicts.items():
                 store.read(tier1_dict, "Collection", tier1_table_name)
             store.close()
@@ -2796,7 +2274,7 @@ elif st.session_state.screen == "tier1":
             with st.spinner("Populating Findability Metadata (Markdown Portion). May take a few minutes..."):
                 ai_model_error_msg = None
                 try:
-                    all_tier1_dicts = run_tier1_markdown(CHAT_AGENT, curr_tables[TIER1_YAML_TABLE], tier1_cards)
+                    all_tier1_dicts = tier1_extraction.run_tier1_markdown(CHAT_AGENT, curr_tables[TIER1_YAML_TABLE], tier1_cards)
                 except Exception as e:
                     ai_model_error_msg = str(e)
             if ai_model_error_msg is not None:
@@ -2807,8 +2285,8 @@ elif st.session_state.screen == "tier1":
                     st.exception(ai_model_error_msg)
                 st.stop()
 
-            tier1_db_path = get_tier1_db_path(qid)
-            store = get_db(tier1_db_path)
+            tier1_db_path = database.get_tier1_db_path(qid)
+            store = database.get_db(tier1_db_path)
             for tier1_table_name, tier1_dict in all_tier1_dicts.items():
                 store.read(tier1_dict, "Collection", tier1_table_name)
             store.close()
@@ -2816,7 +2294,7 @@ elif st.session_state.screen == "tier1":
 
         with st.form(f"tier1_metadata_form_{qid}"):
             st.write("#### Ensure the model-generated text in the second block follows the template shown in the first block.")
-            _, tier1_cards, _ = get_tier1_fields()
+            _, tier1_cards, _ = database.get_tier1_fields()
             st.code(tier1_cards["markdown_template"], wrap_lines=True, height = 700)
             updated_values = {}
             
@@ -2865,10 +2343,10 @@ elif st.session_state.screen == "tier1":
 
                 try:
                     tier1_df = pd.DataFrame([updated_values])
-                    update_tier1_table(qid, tier1_df)
+                    database.update_tier1_table(qid, tier1_df)
                 except Exception:
-                    tier1_db = get_tier1_db_path(qid)
-                    store = get_db(tier1_db)
+                    tier1_db = database.get_tier1_db_path(qid)
+                    store = database.get_db(tier1_db)
                     store.read(updated_values, "Collection", TIER1_MARKDOWN_TABLE)
                     store.close()
 
@@ -2888,12 +2366,12 @@ elif st.session_state.screen == "tier2":
         st.stop()
 
     qid = int(st.session_state.active_qid)
-    tier2_db_path = get_tier2_db_path(qid)
-    create_tier2_db(tier2_db_path)
+    tier2_db_path = database.get_tier2_db_path(qid)
+    database.create_tier2_db(tier2_db_path)
 
     st.title("Usability/AI-Ready Metadata")
 
-    tier2_store = get_db(tier2_db_path)
+    tier2_store = database.get_db(tier2_db_path)
     files_tbl = tier2_store.get_table(TIER_2_FILES_TABLE, True)
     tier2_store.close()
 
@@ -2925,7 +2403,7 @@ elif st.session_state.screen == "tier2":
     if submitted or next_clicked:
         combined_t2_files = parse_uploaded_t2_files(t2_uploaded_files)
         if combined_t2_files:
-            tier2_store = get_db(tier2_db_path)
+            tier2_store = database.get_db(tier2_db_path)
             tier2_store.read({"filepaths":list(combined_t2_files.keys())}, "Collection", TIER_2_FILES_TABLE)
             for filename, t2_file_df in combined_t2_files.items():
                 tier2_store.read(t2_file_df, "Collection", filename)
@@ -2958,7 +2436,7 @@ elif st.session_state.screen == "hpc_move":
         st.stop()
 
     qid = int(st.session_state.active_qid)
-    tier2_db_path = get_tier2_db_path(qid)
+    tier2_db_path = database.get_tier2_db_path(qid)
 
     st.title("Move Data and Metadata to HPC")
 
@@ -2971,7 +2449,7 @@ elif st.session_state.screen == "hpc_move":
         st.subheader("Enter data locations and HPC information to enable data movement")
 
         if os.name == "nt":
-            tier2_store = get_db(tier2_db_path)
+            tier2_store = database.get_db(tier2_db_path)
             locations_tbl = tier2_store.get_table(TIER_2_TABLE, True)
             tier2_store.close()
 
@@ -2983,7 +2461,7 @@ elif st.session_state.screen == "hpc_move":
             new_using_ssh_value = st.radio("radio_label", options, index=default_index, key="windows_using_ssh_btn", 
                     label_visibility="collapsed", horizontal=True)
             if new_using_ssh_value is not None:
-                tier2_store = get_db(tier2_db_path)
+                tier2_store = database.get_db(tier2_db_path)
                 if using_ssh == "":
                     tier2_store.read({"using_ssh":new_using_ssh_value}, "Collection", TIER_2_TABLE)
                 else:
@@ -3000,7 +2478,7 @@ elif st.session_state.screen == "hpc_move":
                     st.stop()
         
         else:
-            tier2_store = get_db(tier2_db_path)
+            tier2_store = database.get_db(tier2_db_path)
             if tier2_store.get_table(TIER_2_TABLE, True).empty:
                 tier2_store.read({"using_ssh":"SSH"}, "Collection", TIER_2_TABLE)
             else:
@@ -3008,7 +2486,7 @@ elif st.session_state.screen == "hpc_move":
             tier2_store.close()
         
 
-        tier2_store = get_db(tier2_db_path)
+        tier2_store = database.get_db(tier2_db_path)
         locations_tbl = tier2_store.get_table(TIER_2_TABLE, True)
         tier2_store.close()
 
@@ -3118,9 +2596,9 @@ elif st.session_state.screen == "hpc_move":
                                 value=locations_tbl["contact_email"].iloc[0] if not locations_tbl.empty else "",
                                 label_visibility="collapsed")
 
-        st.write(f"Optionally submit the generated datasheet in `{get_maven_dir()}` for a ROSY review and register it here.")
+        st.write(f"Optionally submit the generated datasheet in `{config.get_maven_dir()}` for a ROSY review and register it here.")
         l5, r5 = st.columns(2)
-        temp_df = get_datasheet(qid)
+        temp_df = database.get_datasheet(qid)
         with l5:
             st.write("ROSY ID (Optional)")
             st.caption("Enter a valid ROSY ID")
@@ -3190,7 +2668,7 @@ elif st.session_state.screen == "hpc_move":
 
             user_group_input = str(updated_tier2_dict["user_group"]).strip()
 
-            t1_store = get_db(get_tier1_db_path(qid))
+            t1_store = database.get_db(database.get_tier1_db_path(qid))
             # only add rosy id and z num to datasheet table if both complete
             valid_rosy_id = rosy_id_input is not None and rosy_id_input.strip()
             if valid_rosy_id and rosy_z_num_input is not None:
@@ -3383,7 +2861,7 @@ elif st.session_state.screen == "hpc_move":
             if "using_ssh" in col_names:
                 col_names.remove("using_ssh")
             new_values = list(updated_tier2_dict.values())
-            store = get_db(tier2_db_path)
+            store = database.get_db(tier2_db_path)
             # if locations_tbl.empty:
             #     new_tier2_dict = row_dict = dict(zip(col_names, new_values))
             #     store.read(new_tier2_dict, "Collection", table_name=TIER_2_TABLE)
@@ -3434,7 +2912,7 @@ elif st.session_state.screen == "hpc_move":
         dsi_move_btn = st.button("Move to HPC", key=f"dsi_move_{qid}", width="stretch", type="primary")
 
         if dsi_move_btn:
-            temp_master_store = get_db(get_master_db_name())
+            temp_master_store = database.get_db(database.get_master_db_name())
             has_moved = temp_master_store.query(f"SELECT has_moved FROM {PROJECTS_TABLE} WHERE project_id = {qid}", True).iloc[0, 0]
             temp_master_store.close()
 
@@ -3446,7 +2924,7 @@ elif st.session_state.screen == "hpc_move":
             # if local data has been moved in this session and user hasn't changed screens, then check for existing folders already happened earlier
             if not st.session_state.local_to_staging_moved:
                 # if short_project_title is in campaign dir, force user to rename
-                short_proj_name = get_tier1_db_path(qid, True)
+                short_proj_name = database.get_tier1_db_path(qid, True)
                 short_proj_name = short_proj_name.removesuffix("_tier1.db")
                 if st.session_state.change_short_proj_title:
                     update_short_project_title_dialog(qid, short_proj_name, hpc_campaign)
@@ -3516,25 +2994,25 @@ elif st.session_state.screen == "hpc_move":
                             st.stop()
 
             # change current current working dir to the maven_dir so all dbs can be loaded normally
-            os.chdir(str(get_maven_dir()))
+            os.chdir(str(config.get_maven_dir()))
 
             # NOTE: for now running index on all data, but eventually will use filecrawled table in t2.db as the index
 
             # create duplicate of current t2 db without "_tier2" so only short_project.db is name -- move this db, not actual t2
-            t2_db_name = get_tier2_db_path(qid, True)
-            t1_db_name = get_tier1_db_path(qid, True)
+            t2_db_name = database.get_tier2_db_path(qid, True)
+            t1_db_name = database.get_tier1_db_path(qid, True)
             proj_name = t2_db_name.removesuffix("_tier2.db")
             temp_t2_db_name = proj_name + ".db"
             shutil.copy2(t2_db_name, temp_t2_db_name)
 
             # add col in tier 1 md table that is absolute path to tier 2 db on campaign. Use the temp name (actually being moved to campaign)
             t2_db_campaign_path = os.path.join(hpc_campaign, proj_name, temp_t2_db_name)
-            t1_store = get_db(t1_db_name)
+            t1_store = database.get_db(t1_db_name)
             datasheet_df = t1_store.get_table(DATASHEET_TABLE, True)
 
             # create datasheet pdf in local data loc (or hpc staging if already starting from there)
-            full_name = to_snake_case(datasheet_df["project_name"].iloc[0].strip()) + DATASHEET_SUFFIX
-            full_genesis_dc_name = to_snake_case(datasheet_df["project_name"].iloc[0].strip()) + DATACARD_SUFFIX
+            full_name = database.to_snake_case(datasheet_df["project_name"].iloc[0].strip()) + DATASHEET_SUFFIX
+            full_genesis_dc_name = database.to_snake_case(datasheet_df["project_name"].iloc[0].strip()) + DATACARD_SUFFIX
             if local_data.lower() == "n/a":
                 # hpc_staging is where the datasheet should be stored
                 new_datasheet_loc = os.path.join(hpc_staging, full_name)
@@ -3544,7 +3022,7 @@ elif st.session_state.screen == "hpc_move":
                 new_datasheet_loc = os.path.join(local_data, full_name)
                 new_tier1_dc_loc = os.path.join(local_data, full_genesis_dc_name)
                 data_folder_name = Path(local_data).name
-            generate_datasheet_pdf(datasheet_df, new_datasheet_loc)
+            datasheet.generate_datasheet_pdf(datasheet_df, new_datasheet_loc)
             generate_tier1_datacard(qid, new_tier1_dc_loc, hpc_name + ":" + os.path.join(hpc_campaign, proj_name, data_folder_name))
 
             datasheet_campaign_path = os.path.join(hpc_campaign, proj_name, data_folder_name, full_name)
@@ -3583,7 +3061,7 @@ elif st.session_state.screen == "hpc_move":
                         shutil.copy2(temp_t2_db_name, t2_db_name) # copying over federated/filesystem tables to local tier2 db
 
                         # delete data in t2 locations table on scratch before moving to campaign
-                        store = get_db(temp_t2_db_name)
+                        store = database.get_db(temp_t2_db_name)
                         df = store.get_table(TIER_2_TABLE, True, True)
                         df.iloc[0, 1:] = None # delete all col data except the dsi_table_name col
                         store.update(df)
@@ -3802,7 +3280,7 @@ elif st.session_state.screen == "hpc_move":
             os.remove(temp_t2_db_name)
 
             # after successful move, set 'has_moved' col for this project in maven.db to be path to local data
-            master_store = get_db(get_master_db_name())
+            master_store = database.get_db(database.get_master_db_name())
             master_df = master_store.find(f"project_id = {qid}", True, True)
             master_df["has_moved"] = local_data if local_data.lower() != "n/a" else hpc_staging
             master_store.update(master_df)

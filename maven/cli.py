@@ -1,3 +1,8 @@
+"""
+MAVEN CLI entry point.
+Routes to Streamlit UI (default) or CLI commands.
+"""
+
 import os
 import subprocess
 import socket
@@ -8,12 +13,13 @@ PORT = 8505
 APP = os.path.join(os.path.dirname(__file__), "app.py")
 
 
-def main():
+def launch_ui():
+    """Launch Streamlit UI (original behavior)."""
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
 
     if os.name != "nt":
-        subprocess.run(f"lsof -t -iTCP:{PORT} -sTCP:LISTEN | xargs -r kill -9", shell=True, 
+        subprocess.run(f"lsof -t -iTCP:{PORT} -sTCP:LISTEN | xargs -r kill -9", shell=True,
                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         from colorama import Fore, Style, init
@@ -71,3 +77,42 @@ def main():
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+
+
+def main():
+    """Main entry point - route to UI or CLI commands."""
+    # If no arguments, launch Streamlit UI
+    if len(sys.argv) == 1:
+        launch_ui()
+    else:
+        # Check if first arg is a command or flag
+        first_arg = sys.argv[1]
+
+        # MCP server command (special case - doesn't use Click)
+        if first_arg == 'mcp-server':
+            from maven.mcp_server import main as mcp_main
+            mcp_main()
+            return
+
+        # CLI commands
+        commands = ['init', 
+                    'project', 
+                    'autofill', 
+                    'datasheet',
+                    'tier1', 
+                    'hpc'
+        ]
+
+        # Route to CLI for:
+        # - Known commands
+        # - Help flags (--help, -h)
+        # - Version flags (--version)
+        # Let Click handle unknown commands and show proper error
+        if first_arg in commands or first_arg.startswith('-'):
+            from maven.cli_commands import cli
+            cli()
+        else:
+            # Unknown command, launch UI as fallback
+            print(f"Unknown command '{first_arg}', launching UI...")
+            print("For CLI usage, run: maven --help")
+            launch_ui()

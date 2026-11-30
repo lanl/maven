@@ -1,0 +1,447 @@
+"""
+HPC operations for MAVEN.
+
+DSI-based data movement to HPC campaign directories.
+Requires SSH key-based authentication.
+No Streamlit dependencies.
+"""
+
+import os
+import shutil
+import subprocess
+import shlex
+from pathlib import Path, PurePosixPath
+from datetime import UTC, datetime
+from typing import Optional
+
+from dsi.dsi import DSI
+from dsi.sync import Sync
+
+from maven.core.config import get_maven_dir
+from maven.core.database import (
+    get_tier1_db_path,
+    get_tier2_db_path,
+    get_db,
+    TIER_2_TABLE,
+    update_datasheet,
+    get_datasheet,
+    get_master_db_name,
+    PROJECTS_TABLE
+)
+from maven.core.models import HPCConfig, HPCMoveResult
+from maven.core.validation import validate_ssh_keys_configured
+
+
+DATASHEET_SUFFIX = "_datasheet.pdf"
+DATACARD_SUFFIX = "_genesis_datacard_v1.2.md"
+
+
+def setup_hpc_config(project_id: int, config: HPCConfig) -> tuple[bool, Optional[str]]:
+    """
+    Save HPC configuration for project.
+
+    Args:
+        project_id: Project ID
+        config: HPCConfig object
+
+    Returns:
+        Tuple of (success, error_message)
+    """
+    # Validate SSH keys configured
+    is_configured, error = validate_ssh_keys_configured(config.hpc_system)
+    if not is_configured:
+        return False, error
+
+    # Save to Tier 2 database
+    tier2_db = get_tier2_db_path(project_id)
+    store = get_db(tier2_db)
+
+    tier2_data = {
+        "local_data_path": config.local_data_path,
+        "username": config.username,
+        "hpc_system": config.hpc_system,
+        "hpc_staging_space": config.hpc_staging,
+        "hpc_campaign_space": config.hpc_campaign,
+        "user_group": config.user_group or "",
+        "access_permissions": config.access_permissions or "",
+        "diana_endpoint": config.diana_endpoint,
+        "contact_email": config.contact_email or "",
+        "using_ssh": config.using_ssh
+    }
+
+    # Update tier 2 table
+    query = f'UPDATE {TIER_2_TABLE} SET ' + ", ".join(f'"{k}" = ?' for k in tier2_data)
+    store.query(query, params=list(tier2_data.values()))
+    store.close()
+
+    return True, None
+
+
+def get_hpc_config(project_id: int) -> Optional[HPCConfig]:
+    """
+    Get HPC configuration for project.
+
+    Args:
+        project_id: Project ID
+
+    Returns:
+        HPCConfig or None if not configured
+    """
+    tier2_db = get_tier2_db_path(project_id)
+    store = get_db(tier2_db)
+    df = store.get_table(TIER_2_TABLE, True)
+    store.close()
+
+    if df.empty or not df["hpc_system"].iloc[0]:
+        return None
+
+    row = df.iloc[0]
+    return HPCConfig(
+        hpc_system=row["hpc_system"],
+        username=row["username"],
+        hpc_staging=row["hpc_staging_space"],
+        hpc_campaign=row["hpc_campaign_space"],
+        diana_endpoint=row["diana_endpoint"],
+        local_data_path=row["local_data_path"],
+        user_group=row["user_group"] if row["user_group"] else None,
+        access_permissions=row["access_permissions"] if row["access_permissions"] else None,
+        contact_email=row["contact_email"] if row["contact_email"] else None,
+        using_ssh=row["using_ssh"]
+    )
+
+
+def move_to_hpc(
+    project_id: int,
+    non_interactive: bool = False,
+    skip_index: bool = False
+) -> HPCMoveResult:
+    """
+    Move data to HPC campaign directory.
+
+    Requires SSH key-based authentication configured in ~/.ssh/config.
+
+    Args:
+        project_id: Project ID
+        non_interactive: If True, fail on any prompts (no password prompts)
+        skip_index: If True, skip re-indexing data (faster if data unchanged)
+
+    Returns:
+        HPCMoveResult with success status and details
+    """
+    # Get HPC config
+    config = get_hpc_config(project_id)
+    if config is None:
+        return HPCMoveResult(
+            success=False,
+            campaign_path="",
+            error_message="HPC not configured for this project. Run 'maven hpc setup' first."
+        )
+
+    # Validate SSH keys
+    if non_interactive:
+        is_configured, error = validate_ssh_keys_configured(config.hpc_system)
+        if not is_configured:
+            return HPCMoveResult(
+                success=False,
+                campaign_path="",
+                error_message=f"SSH keys not configured: {error}"
+            )
+
+    # Change to maven_dir
+    maven_dir = get_maven_dir()
+    if maven_dir is None:
+        return HPCMoveResult(
+            success=False,
+            campaign_path="",
+            error_message="MAVEN directory not configured"
+        )
+    os.chdir(str(maven_dir))
+
+    # Get database paths
+    t1_db_name = get_tier1_db_path(project_id, only_name=True)
+    t2_db_name = get_tier2_db_path(project_id, only_name=True)
+    proj_name = t2_db_name.removesuffix("_tier2.db")
+
+    # Create temporary t2 db (without "_tier2" suffix for move)
+    temp_t2_db_name = proj_name + ".db"
+    shutil.copy2(t2_db_name, temp_t2_db_name)
+
+    # Generate datasheet PDF and datacard
+    from maven.app import generate_datasheet_pdf, generate_tier1_datacard, to_snake_case
+
+    datasheet_df = get_datasheet(project_id, df_return=True)
+    full_name = to_snake_case(datasheet_df["project_name"].iloc[0].strip()) + DATASHEET_SUFFIX
+    full_genesis_dc_name = to_snake_case(datasheet_df["project_name"].iloc[0].strip()) + DATACARD_SUFFIX
+
+    # Determine data location
+    local_data = config.local_data_path
+    if local_data.lower() == "n/a":
+        # Already on HPC staging
+        new_datasheet_loc = os.path.join(config.hpc_staging, full_name)
+        new_tier1_dc_loc = os.path.join(config.hpc_staging, full_genesis_dc_name)
+        data_folder_name = Path(config.hpc_staging).name
+    else:
+        # Local data
+        new_datasheet_loc = os.path.join(local_data, full_name)
+        new_tier1_dc_loc = os.path.join(local_data, full_genesis_dc_name)
+        data_folder_name = Path(local_data).name
+
+    generate_datasheet_pdf(datasheet_df, new_datasheet_loc)
+    campaign_data_path = config.hpc_system + ":" + os.path.join(config.hpc_campaign, proj_name, data_folder_name)
+    generate_tier1_datacard(project_id, new_tier1_dc_loc, campaign_data_path)
+
+    # Update file pointers in tier1 db
+    datasheet_campaign_path = os.path.join(config.hpc_campaign, proj_name, data_folder_name, full_name)
+    datacard_campaign_path = os.path.join(config.hpc_campaign, proj_name, data_folder_name, full_genesis_dc_name)
+    t2_db_campaign_path = os.path.join(config.hpc_campaign, proj_name, temp_t2_db_name)
+
+    t1_store = get_db(t1_db_name)
+    from maven.core.database import FILE_POINTERS_TABLE
+    if FILE_POINTERS_TABLE in t1_store.list(True):
+        t1_store.query(
+            f"UPDATE {FILE_POINTERS_TABLE} SET datsheet_file = ?, datacard_file = ?, tier2_db_path = ?;",
+            params=(datasheet_campaign_path, datacard_campaign_path, t2_db_campaign_path)
+        )
+    else:
+        file_pointers_dict = {
+            "datsheet_file": datasheet_campaign_path,
+            "datacard_file": datacard_campaign_path,
+            "tier2_db_path": t2_db_campaign_path
+        }
+        t1_store.read(file_pointers_dict, "Collection", FILE_POINTERS_TABLE)
+    t1_store.close()
+
+    # Prepare DIANA federation endpoint entry
+    fed_line = f"HPC,{config.hpc_system},{os.path.join(config.hpc_campaign, proj_name, t1_db_name)},data,{config.username},{config.contact_email or ''},{datetime.now(UTC).time()}"
+
+    result = HPCMoveResult(
+        success=False,
+        campaign_path=os.path.join(config.hpc_campaign, proj_name)
+    )
+
+    try:
+        if local_data.lower() == "n/a":
+            # Already on HPC - move from staging to campaign
+            result = _move_staging_to_campaign(
+                project_id,
+                config,
+                temp_t2_db_name,
+                t1_db_name,
+                t2_db_name,
+                proj_name,
+                data_folder_name,
+                fed_line,
+                skip_index,
+                non_interactive
+            )
+        else:
+            # Move from local to staging, then staging to campaign
+            result = _move_local_to_hpc(
+                project_id,
+                config,
+                temp_t2_db_name,
+                t1_db_name,
+                t2_db_name,
+                proj_name,
+                local_data,
+                data_folder_name,
+                fed_line,
+                skip_index,
+                non_interactive
+            )
+
+        # Update master DB on success
+        if result.success:
+            master_store = get_db(get_master_db_name())
+            master_df = master_store.find(f"project_id = {project_id}", True, True)
+            master_df["has_moved"] = local_data if local_data.lower() != "n/a" else config.hpc_staging
+            master_store.update(master_df)
+            master_store.close()
+
+    finally:
+        # Cleanup temp DB
+        if os.path.exists(temp_t2_db_name):
+            os.remove(temp_t2_db_name)
+
+    return result
+
+
+def _move_staging_to_campaign(
+    project_id: int,
+    config: HPCConfig,
+    temp_t2_db_name: str,
+    t1_db_name: str,
+    t2_db_name: str,
+    proj_name: str,
+    data_folder_name: str,
+    fed_line: str,
+    skip_index: bool,
+    non_interactive: bool
+) -> HPCMoveResult:
+    """Move data from HPC staging to campaign (already on HPC)."""
+
+    # Determine copy tool
+    result = subprocess.run(["module", "avail", "conduit"], shell=True, executable="/bin/bash", capture_output=True)
+    if "conduit/conduit-x86_64" in str(result.stderr):
+        copy_tool = "conduit"
+    elif shutil.which("pfcp"):
+        copy_tool = "pfcp"
+    else:
+        return HPCMoveResult(
+            success=False,
+            campaign_path=os.path.join(config.hpc_campaign, proj_name),
+            error_message="Data transfer not supported on this HPC system. Ensure you are on a transfer node."
+        )
+
+    # Move data with DSI
+    try:
+        s = Sync(temp_t2_db_name, isVerbose=True, skip_index=skip_index, add_dbs=[t1_db_name])
+        s.index(config.hpc_staging, config.hpc_campaign)
+        shutil.copy2(temp_t2_db_name, t2_db_name)
+
+        # Delete tier 2 locations table data before move
+        store = get_db(temp_t2_db_name)
+        df = store.get_table(TIER_2_TABLE, True, True)
+        df.iloc[0, 1:] = None
+        store.update(df)
+        store.close()
+
+        s.copy(copy_tool)
+    except Exception as e:
+        return HPCMoveResult(
+            success=False,
+            campaign_path=os.path.join(config.hpc_campaign, proj_name),
+            error_message=f"Staging to campaign move error: {str(e)}"
+        )
+
+    # Register in DIANA endpoint
+    endpoint_file = f"{proj_name}_endpoint.txt"
+    Path(endpoint_file).write_text(fed_line, encoding="utf-8")
+    Path(endpoint_file).chmod(0o644)
+
+    if copy_tool == "conduit":
+        result = subprocess.run(["bash", "-lc", "type conduit"], capture_output=True, text=True)
+        copy_command = str(result.stdout).split()
+        for idx, s in enumerate(copy_command):
+            if "/" in s:
+                copy_command = copy_command[idx:idx+3]
+                break
+        copy_command.extend(["cp", endpoint_file, os.path.join(config.diana_endpoint, endpoint_file)])
+    else:
+        copy_command = ["pfcp", endpoint_file, os.path.join(config.diana_endpoint, endpoint_file)]
+
+    process = subprocess.Popen(copy_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='latin-1')
+    stdout, stderr = process.communicate()
+
+    if process.returncode != 0:
+        return HPCMoveResult(
+            success=False,
+            campaign_path=os.path.join(config.hpc_campaign, proj_name),
+            error_message=f"Failed to register in DIANA catalog: {stderr}",
+            campaign_moved=True
+        )
+
+    return HPCMoveResult(
+        success=True,
+        campaign_path=os.path.join(config.hpc_campaign, proj_name),
+        staging_moved=True,
+        campaign_moved=True,
+        diana_registered=True
+    )
+
+
+def _move_local_to_hpc(
+    project_id: int,
+    config: HPCConfig,
+    temp_t2_db_name: str,
+    t1_db_name: str,
+    t2_db_name: str,
+    proj_name: str,
+    local_data: str,
+    data_folder_name: str,
+    fed_line: str,
+    skip_index: bool,
+    non_interactive: bool
+) -> HPCMoveResult:
+    """Move data from local machine to HPC (via staging to campaign)."""
+    import posixpath
+
+    # Move local to staging
+    try:
+        s = Sync(temp_t2_db_name, isVerbose=True, skip_index=skip_index, add_dbs=[t1_db_name])
+        if config.using_ssh.lower() == "putty":
+            s.index(local_data, config.hpc_staging)
+        else:
+            s.index(local_data, f"{config.username}@{config.hpc_system}:{config.hpc_staging}")
+        shutil.copy2(temp_t2_db_name, t2_db_name)
+
+        if config.using_ssh.lower() == "putty":
+            s.copy("putty", putty_session=config.hpc_system)
+        else:
+            if os.name == "nt":
+                s.copy("scp")
+            else:
+                s.copy("rsync")
+    except Exception as e:
+        return HPCMoveResult(
+            success=False,
+            campaign_path=os.path.join(config.hpc_campaign, proj_name),
+            error_message=f"Local to staging move error: {str(e)}"
+        )
+
+    # Move staging to campaign (via remote script)
+    from maven.remote_move import REMOTE_MOVE_SCRIPT
+    script = open(Path(__file__).parent.parent / "remote_move.py").read()
+
+    full_staging_path = posixpath.join(config.hpc_staging, proj_name)
+    script = script.replace('00000', repr(full_staging_path))
+    script = script.replace('11111', repr(t1_db_name))
+    script = script.replace('22222', repr(temp_t2_db_name))
+    script = script.replace('33333', repr(str(Path(local_data).name)))
+    script = script.replace('44444', repr(config.hpc_campaign))
+    script = script.replace('55555', repr(TIER_2_TABLE))
+
+    # Execute remote script
+    remote_command = "bash -c python3 -"
+    if config.using_ssh.lower() == "putty":
+        cmd = ["plink", "-load", config.hpc_system, remote_command]
+    else:
+        cmd = ["ssh", f"{config.username}@{config.hpc_system}", remote_command]
+
+    remote_run = subprocess.run(cmd, input=script, text=True, capture_output=True, check=False)
+
+    if remote_run.returncode != 0:
+        return HPCMoveResult(
+            success=False,
+            campaign_path=os.path.join(config.hpc_campaign, proj_name),
+            error_message=f"Staging to campaign move error: {remote_run.stderr}",
+            staging_moved=True
+        )
+
+    # Register in DIANA endpoint (via remote script)
+    from maven.remote_register_endpoint import REMOTE_REGISTER_ENDPOINT_SCRIPT
+    endpoint_script = open(Path(__file__).parent.parent / "remote_register_endpoint.py").read()
+
+    endpoint_script = endpoint_script.replace('00000', repr(full_staging_path))
+    endpoint_script = endpoint_script.replace('11111', repr(fed_line))
+    endpoint_script = endpoint_script.replace('22222', repr(proj_name))
+    endpoint_script = endpoint_script.replace('33333', repr(config.diana_endpoint))
+
+    remote_endpoint_run = subprocess.run(cmd, input=endpoint_script, text=True, capture_output=True, check=False)
+
+    if remote_endpoint_run.returncode != 0:
+        return HPCMoveResult(
+            success=False,
+            campaign_path=os.path.join(config.hpc_campaign, proj_name),
+            error_message=f"DIANA registration error: {remote_endpoint_run.stderr}",
+            staging_moved=True,
+            campaign_moved=True
+        )
+
+    return HPCMoveResult(
+        success=True,
+        campaign_path=os.path.join(config.hpc_campaign, proj_name),
+        staging_moved=True,
+        campaign_moved=True,
+        diana_registered=True
+    )

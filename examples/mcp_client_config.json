@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "maven": {
+      "command": "maven",
+      "args": ["mcp-server"],
+      "env": {
+        "MAVEN_DIR": "/path/to/maven_files",
+        "AI_API_KEY": "your-api-key-here",
+        "AI_API_URL": "https://api.openai.com/v1",
+        "AI_MODEL": "gpt-4",
+        "AI_MODEL_MAX_TOKENS": "4096"
+      }
+    }
+  }
+}
