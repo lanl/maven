@@ -1,0 +1,64 @@
+# Provenance chain for the Genesis datacard v2.0 breakdown used by MAVEN.
+# Each version is read from a file in this branch or from a git commit (git show <commit>:<path>).
+# Each step diffs a version against the previous one; label is "scripted" or "human" (Divya, 2026-12-01).
+
+versions:
+  - id: v0_genesis_original
+    description: Official Genesis v2.0.0 template, unchanged
+    file: templates/genesis_datacard_v2.0.0_original.yaml
+    source: data-cards-v2.0.0.zip -> template/latest/template/genesis_datacard_merged_shared.yaml
+
+  - id: v1_vedant_template
+    description: Vedant's edited copy of the template (input to the generator)
+    file: templates/genesis_datacard_v2.0.0_vedant.yaml
+    added_in: "b2ef047"   # 2026-11-05, Ryan committed Vedant's file
+
+  - id: v2_handoff_1
+    description: First generated breakdown Vedant put into MAVEN
+    commit: "5b6419e"     # 2026-11-09, Vedant1: "updated v2.0 datacard breakdown with latest generation by ryan"
+    path: maven/metadata_template/genesis_dc_v2.0_breakdown.yaml
+
+  - id: v3_handoff_2
+    description: Regenerated breakdown (identical to generator output at 86cb0b6)
+    commit: "fe84c6f"     # 2026-11-09, Vedant1: "updated v2.0 breakdown with newest changes by ryan"
+    path: maven/metadata_template/genesis_dc_v2.0_breakdown.yaml
+
+  - id: v4_vedant_manual_1112
+    commit: "3ed9af6"     # 2026-11-12, Vedant1: "manual changes to v2.0 breakdown"
+    path: maven/metadata_template/genesis_dc_v2.0_breakdown.yaml
+
+  - id: v5_vedant_manual_1123
+    commit: "f14346b"     # 2026-11-23, Vedant1: "lowercase hpc name; default val for osti_compliant"
+    path: maven/metadata_template/genesis_dc_v2.0_breakdown.yaml
+    # 56fe00e (2026-11-25) only renamed the file to genesis_v2.0_breakdown.yaml; same content, skipped
+
+  - id: v6_ryan_descriptions_1125
+    commit: "75c66f4"     # 2026-11-25, Ryan Ngo: "Rewrite v2.0 breakdown descriptions"
+    path: maven/metadata_template/genesis_v2.0_breakdown.yaml
+
+  - id: v7_vedant_descriptions_1127
+    commit: "d9c60c7"     # 2026-11-27, Vedant1: "minor edits to breakdown v2.0 descriptions"
+    path: maven/metadata_template/genesis_v2.0_breakdown.yaml
+
+  - id: v8_final
+    description: Final breakdown MAVEN uses (last change to the file on datacard_v2_final)
+    commit: "1477764"     # 2026-11-27, Vedant1: "added reusability.integrity and sub-fields as hidden and set to No"
+    path: maven/metadata_template/genesis_v2.0_breakdown.yaml
+
+steps:
+  - {from: v0_genesis_original, to: v1_vedant_template, label: human, by: Vedant}
+  - {from: v1_vedant_template, to: v2_handoff_1, label: scripted, by: generate_breakdown.py + config (Ryan)}
+  - {from: v2_handoff_1, to: v3_handoff_2, label: scripted, by: generate_breakdown.py + config (Ryan)}
+  - {from: v3_handoff_2, to: v4_vedant_manual_1112, label: human, by: Vedant}
+  - {from: v4_vedant_manual_1112, to: v5_vedant_manual_1123, label: human, by: Vedant}
+  - {from: v5_vedant_manual_1123, to: v6_ryan_descriptions_1125, label: human, by: Ryan}
+  - {from: v6_ryan_descriptions_1125, to: v7_vedant_descriptions_1127, label: human, by: Vedant}
+  - {from: v7_vedant_descriptions_1127, to: v8_final, label: human, by: Vedant}
+
+# Where the reasons may be written down (input for the LLM step)
+reason_sources:
+  - config_v2.0.yaml comments (dated, name who decided)
+  - descriptions_v2.0.yaml
+  - commit messages of the commits above
+  - Vedant's Word doc "Genesis Datacard changes" (not in git)
+  - Ryan's notes adjust_after_Vedant_chhanged_template.md and v2.0_manual_decisions.md (not in git)
