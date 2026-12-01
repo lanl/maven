@@ -1,18 +1,21 @@
-"""Schema versioning for MAVEN's SQLite project databases.
+"""Schema versioning for MAVEN's project databases.
 
 Each db file (maven.db, <project>_tier1.db, <project>_tier2.db) carries its
-own schema version in SQLite's built-in `PRAGMA user_version`. Bumping the
-app's shipped schema means appending one upgrade-step function to the
-relevant list in MIGRATIONS below; CURRENT_VERSION is derived from the list
-length, so there is nothing else to keep in sync.
+own schema version: SQLite-backed files (currently just maven.db) use
+SQLite's built-in `PRAGMA user_version`; DuckDB-backed files (tier1/tier2)
+store it in a dedicated `_schema_version` table, since DuckDB has no
+equivalent pragma. Bumping the app's shipped schema means appending one
+upgrade-step function to the relevant list in MIGRATIONS below;
+CURRENT_VERSION is derived from the list length, so there is nothing else to
+keep in sync.
 """
 import sqlite3
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 # Ordered upgrade steps per db kind. Step i (0-indexed) upgrades a file from
 # version i+1 to version i+2. Start empty: the schema shipped in this release
 # is version 1 for every kind, with no steps required to reach it.
-MIGRATIONS: Dict[str, List[Callable[[sqlite3.Connection], None]]] = {
+MIGRATIONS: Dict[str, List[Callable[[Any], None]]] = {
     "master": [],
     "tier1": [],
     "tier2": [],
@@ -26,6 +29,8 @@ MARKER_TABLE: Dict[str, str] = {
     "tier1": "datasheet",
     "tier2": "data_and_hpc_info",
 }
+
+_VERSION_TABLE = "_schema_version"
 
 
 def current_version(kind: str) -> int:
@@ -43,27 +48,46 @@ def detect_kind(db_path: str) -> Optional[str]:
     return None
 
 
-def _table_exists(con: sqlite3.Connection, table_name: str) -> bool:
-    row = con.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table_name,)
-    ).fetchone()
+def _is_duckdb(con: Any) -> bool:
+    return not isinstance(con, sqlite3.Connection)
+
+
+def _table_exists(con: Any, table_name: str) -> bool:
+    if _is_duckdb(con):
+        row = con.execute(
+            "SELECT 1 FROM information_schema.tables WHERE table_name = ?", (table_name,)
+        ).fetchone()
+    else:
+        row = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table_name,)
+        ).fetchone()
     return row is not None
 
 
-def _get_user_version(con: sqlite3.Connection) -> int:
+def _get_user_version(con: Any) -> int:
+    if _is_duckdb(con):
+        if not _table_exists(con, _VERSION_TABLE):
+            return 0
+        row = con.execute(f"SELECT version FROM {_VERSION_TABLE}").fetchone()
+        return row[0] if row else 0
     return con.execute("PRAGMA user_version").fetchone()[0]
 
 
-def _set_user_version(con: sqlite3.Connection, version: int) -> None:
-    con.execute(f"PRAGMA user_version = {int(version)}")
+def _set_user_version(con: Any, version: int) -> None:
+    if _is_duckdb(con):
+        con.execute(f"CREATE TABLE IF NOT EXISTS {_VERSION_TABLE} (version INTEGER)")
+        con.execute(f"DELETE FROM {_VERSION_TABLE}")
+        con.execute(f"INSERT INTO {_VERSION_TABLE} VALUES ({int(version)})")
+    else:
+        con.execute(f"PRAGMA user_version = {int(version)}")
 
 
-def stamp_current_version(con: sqlite3.Connection, kind: str) -> None:
+def stamp_current_version(con: Any, kind: str) -> None:
     _set_user_version(con, current_version(kind))
     con.commit()
 
 
-def ensure_schema_current(con: sqlite3.Connection, db_path: str) -> None:
+def ensure_schema_current(con: Any, db_path: str) -> None:
     kind = detect_kind(db_path)
     if kind is None:
         return
@@ -86,11 +110,12 @@ def ensure_schema_current(con: sqlite3.Connection, db_path: str) -> None:
         _set_user_version(con, version)
         con.commit()
 
+    begin_stmt = "BEGIN TRANSACTION" if _is_duckdb(con) else "BEGIN IMMEDIATE"
     steps = MIGRATIONS[kind]
     for v in range(version, target):
         step = steps[v - 1]
         try:
-            con.execute("BEGIN IMMEDIATE")
+            con.execute(begin_stmt)
             step(con)
             _set_user_version(con, v + 1)
             con.commit()
