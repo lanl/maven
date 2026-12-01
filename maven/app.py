@@ -152,6 +152,7 @@ except ImportError:
 from langchain.chat_models import init_chat_model
 
 from maven.desktop.paths import resource_path
+from maven import migrations
 
 curr_dir = resource_path()
 files_dir = resource_path("metadata_template")
