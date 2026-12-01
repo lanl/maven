@@ -63,6 +63,38 @@ def export_logs_action(window):
     logger.info("Exported logs to %s", dest)
 
 
+def _warn_if_legacy_renderer():
+    """pywebview silently falls back to the legacy MSHTML (IE) engine on
+    Windows if the Edge WebView2 Runtime isn't installed on the machine.
+    MSHTML's text selection and clipboard handling is badly broken inside
+    Streamlit's dynamically-rendered content, and no amount of WebView2
+    settings (debug flag, context menu, accelerator keys) fixes it since
+    that code path isn't even used. Warn the user so they know to install
+    the WebView2 Runtime instead of assuming the app itself is broken."""
+    renderer = getattr(webview, "renderer", None)
+    if renderer == "edgechromium":
+        return
+    logger.error(
+        "pywebview is using the legacy '%s' renderer instead of WebView2 - "
+        "text selection and copy/paste will likely be broken. Install the "
+        "Microsoft Edge WebView2 Runtime and restart MAVEN.",
+        renderer,
+    )
+    import ctypes
+
+    ctypes.windll.user32.MessageBoxW(
+        0,
+        "MAVEN could not find the Microsoft Edge WebView2 Runtime on this "
+        "computer, so it fell back to an older browser engine. Text "
+        "selection and copy/paste will likely be broken until the WebView2 "
+        "Runtime is installed.\n\n"
+        "Install it from https://developer.microsoft.com/microsoft-edge/webview2/ "
+        "and restart MAVEN.",
+        "MAVEN - Copy/paste may not work",
+        0x30,  # MB_ICONWARNING
+    )
+
+
 def _force_exit_soon():
     """Backstop for the native "Quit MAVEN" menu item (and Cmd+Q), which both
     route through Cocoa's own `terminate:` handling rather than any Python
@@ -112,11 +144,12 @@ def run_gui(port, splash=None):
         )
     ]
     if sys.platform == "win32":
-        # The WebView2 (EdgeChromium) backend ties copy/paste - both the
-        # right-click context menu and Ctrl+C/V/X/A - to pywebview's debug
-        # flag, unlike the Cocoa backend macOS uses. Enable it here so
-        # copy/paste works, but suppress its auto-opening devtools window.
+        # The WebView2 (EdgeChromium) backend ties the right-click context
+        # menu to pywebview's debug flag, unlike the Cocoa backend macOS
+        # uses. Enable it here so right-click copy/paste works, but
+        # suppress its auto-opening devtools window.
         webview.settings["OPEN_DEVTOOLS_IN_DEBUG"] = False
+        window.events.shown += _warn_if_legacy_renderer
         webview.start(menu=menu, debug=True)
     else:
         webview.start(menu=menu)
