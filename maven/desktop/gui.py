@@ -72,6 +72,7 @@ def _warn_if_legacy_renderer():
     that code path isn't even used. Warn the user so they know to install
     the WebView2 Runtime instead of assuming the app itself is broken."""
     renderer = getattr(webview, "renderer", None)
+    logger.info("pywebview renderer: %s", renderer)
     if renderer == "edgechromium":
         return
     logger.error(
@@ -93,6 +94,33 @@ def _warn_if_legacy_renderer():
         "MAVEN - Copy/paste may not work",
         0x30,  # MB_ICONWARNING
     )
+
+
+def _allow_clipboard_permission(window):
+    """WebView2 gates `navigator.clipboard` (used by some Streamlit "copy"
+    icon buttons) behind a permission prompt that has no visible UI in a
+    chrome-less embedded webview, silently leaving it unresolved. Reach the
+    native CoreWebView2 object through pywebview's internal BrowserView
+    registry (there's no public API for this) and auto-allow it. This is
+    undocumented pywebview internals, not a public API, so failures here
+    are logged and swallowed rather than crashing the app."""
+    try:
+        import clr
+        from webview.util import interop_dll_path
+
+        clr.AddReference(interop_dll_path("Microsoft.Web.WebView2.Core.dll"))
+        from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind, CoreWebView2PermissionState
+
+        browser = window.gui.BrowserView.instances[window.uid]
+        core_webview = browser.webview.CoreWebView2
+
+        def on_permission_requested(sender, args):
+            if args.PermissionKind == CoreWebView2PermissionKind.ClipboardReadWrite:
+                args.State = CoreWebView2PermissionState.Allow
+
+        core_webview.PermissionRequested += on_permission_requested
+    except Exception:
+        logger.warning("Could not register WebView2 clipboard permission handler", exc_info=True)
 
 
 def _force_exit_soon():
@@ -150,6 +178,7 @@ def run_gui(port, splash=None):
         # suppress its auto-opening devtools window.
         webview.settings["OPEN_DEVTOOLS_IN_DEBUG"] = False
         window.events.shown += _warn_if_legacy_renderer
+        window.events.loaded += lambda: _allow_clipboard_permission(window)
         webview.start(menu=menu, debug=True)
     else:
         webview.start(menu=menu)
