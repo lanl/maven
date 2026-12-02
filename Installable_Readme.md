@@ -158,9 +158,12 @@ time.
   where the user can't write to the install location at all; revisit if the
   extra prompt turns out to be more annoying than useful.
 - **macOS relaunch retries now self-heal between attempts**: the app
-  sometimes failed to reopen after a self-update because retrying `open -n`
-  could race against a still-alive process (or extraction directory) from
-  the previous attempt, both pinned to the same hash-derived PyInstaller
-  temp path. Each retry now kills any leftover process and clears that path
-  before trying again (see `updater.py`); still being validated against
+  sometimes failed to reopen after a self-update because PyInstaller's
+  onefile bootloader reuses an existing `_MEI<hash>` extraction directory in
+  TMPDIR instead of re-extracting if one already exists for that binary --
+  so a directory left incomplete by the just-replaced process made every
+  later launch of the new binary fail identically, with no amount of
+  retrying able to fix it. Each attempt now unconditionally sweeps any
+  `_MEI*` directories out of TMPDIR (and kills any leftover process) before
+  calling `open -n` again (see `updater.py`); still being validated against
   real update traffic.

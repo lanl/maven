@@ -535,36 +535,41 @@ trace "osascript (privileged inner script) finished"
 # That capture is what finally exposed the real cause (confirmed via a live
 # repro): PyInstaller's onefile bootloader extracts itself into a
 # `_MEI<hash>` directory under TMPDIR, and that hash is derived from the
-# *executable itself*, not randomized per-launch -- so every relaunch of the
-# same binary reuses the same extraction directory. Removing that directory
-# only after it's observed to exist (the original version of this loop)
-# turned out not to be enough: real-world traces showed the dlopen failure
-# recurring on every single attempt, with the directory never present when
-# checked -- i.e. the *previous* attempt's bootloader process was often
-# still alive and mid-extraction/mid-cleanup of that same shared path when
-# the next `open -n` fired a second instance at it, so both instances kept
-# clobbering each other's extraction and neither ever finished, which no
-# amount of retrying alone can escape. So each iteration now (a) kills and
-# waits out any process still alive from the previous attempt before
-# retrying, and (b) proactively removes the extraction dir identified by the
-# previous attempt's output, rather than only reacting to a dir found
-# sitting there already-corrupted.
+# *executable itself*, not randomized per-launch. On a later launch, if a
+# directory matching that same hash already exists, the bootloader assumes
+# it's a complete extraction from before and reuses it as-is instead of
+# re-extracting -- so a directory left behind *incomplete* (e.g. by the
+# just-killed pre-update process's own extraction/cleanup overlapping with
+# the privileged Contents swap that replaced the binary out from under it)
+# makes every subsequent launch fail identically, forever, with no retry
+# ever able to fix it on its own. This was first mistaken for a race
+# between *retry* attempts (since the original version of this loop only
+# removed the directory reactively, after spotting it mentioned in a
+# failed attempt's own output) -- but real traces showed the dlopen failure
+# already present on attempt 1, before any retry of this loop could have
+# raced anything, which rules that out. There is no way to predict the
+# hash in advance, so rather than trying to re-derive and target one
+# specific path, every attempt below unconditionally sweeps *all*
+# `_MEI*` directories out of TMPDIR immediately before calling `open -n` --
+# guaranteeing the bootloader always starts from a clean extraction no
+# matter what the previous process (this update's predecessor, or any
+# earlier attempt) left behind.
 attempt=1
 max_attempts=60
 relaunched=0
-last_mei=""
+tmpdir="${{TMPDIR:-/tmp}}"
+tmpdir="${{tmpdir%/}}"
 while [ $attempt -le $max_attempts ]; do
-    if [ $attempt -gt 1 ]; then
-        if pgrep -f {q_exe_name} >/dev/null 2>&1; then
-            trace "killing process left over from the previous attempt before retrying (attempt $attempt)"
-            pkill -f {q_exe_name} 2>/dev/null
-            while pgrep -f {q_exe_name} >/dev/null 2>&1; do sleep 0.2; done
-        fi
-        if [ -n "$last_mei" ] && [ -d "$last_mei" ]; then
-            trace "proactively removing extraction dir from previous attempt before retrying: $last_mei (attempt $attempt)"
-            rm -rf "$last_mei"
-        fi
+    if pgrep -f {q_exe_name} >/dev/null 2>&1; then
+        trace "killing process left over from a previous attempt before (re)trying (attempt $attempt)"
+        pkill -f {q_exe_name} 2>/dev/null
+        while pgrep -f {q_exe_name} >/dev/null 2>&1; do sleep 0.2; done
     fi
+    for d in "$tmpdir"/_MEI*; do
+        [ -d "$d" ] || continue
+        trace "clearing PyInstaller extraction dir before attempt $attempt: $d"
+        rm -rf "$d"
+    done
     trace "calling open -n on the bundle, attempt $attempt, whoami=$(whoami)"
     : > {q_relaunch_log}
     open -n --stdout {q_relaunch_log} --stderr {q_relaunch_log} {q_bundle}
@@ -578,25 +583,6 @@ while [ $attempt -le $max_attempts ]; do
     trace "relaunched process is NOT running 2s after open -n (attempt $attempt)"
     if [ -s {q_relaunch_log} ]; then
         trace "relaunched process output (attempt $attempt): $(tail -n 20 {q_relaunch_log})"
-        # Extracts the full absolute path up to and including the _MEI<hash>
-        # component (e.g. /var/folders/.../_MEI00003fb0krtdiO) rather than
-        # just the trailing directory name, since rm -rf needs a real path,
-        # not a bare basename. The grep pattern itself requires a leading
-        # "/" and a "_MEI" component, so it can never match a bare "/" or an
-        # unrelated path -- the -d check below is extra insurance that the
-        # path actually exists and is a directory before removing it.
-        stale_mei=$(grep -oE "/[^[:space:]]+/_MEI[A-Za-z0-9]+" {q_relaunch_log} | head -n 1)
-        if [ -n "$stale_mei" ]; then
-            # Remembered (regardless of whether it exists right now) so the
-            # *next* iteration can remove it just before retrying, even if
-            # it only reappears after this check runs -- see last_mei usage
-            # above.
-            last_mei="$stale_mei"
-            if [ -d "$stale_mei" ]; then
-                trace "removing stale PyInstaller extraction dir $stale_mei (attempt $attempt)"
-                rm -rf "$stale_mei"
-            fi
-        fi
     fi
     attempt=$((attempt + 1))
 done
