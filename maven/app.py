@@ -1887,10 +1887,12 @@ def render_leaf_input(field_dict, widget_key, value, parent_num=None):
     # A leaf list renders one text input for each item.
     if field_type == "list":
         result = []
+        display_cols = st.columns(len(value))
         for index, item in enumerate(value):
             label = f"{widget_key}_{index}"
             highlight_invalid_field("string", label)
-            result.append(st.text_input(label=label, value="" if pd.isna(item) else str(item),
+            with display_cols[index]:
+                result.append(st.text_input(label=label, value="" if pd.isna(item) else str(item),
                                         key=f"field{index}_{widget_key}", label_visibility="collapsed")
             )
 
@@ -1935,7 +1937,7 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
 
         actual_yaml_struct = rebuild_yaml_structure(tier1_dict)
 
-        def render_yaml_portion(data, path=(), depth=0, parent_list = False, parent_num=0):
+        def render_yaml_portion(data, path=(), depth=0):
 
             for key, value in data.items():
                 current_path = (*path, key)
@@ -1972,19 +1974,38 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                     # only do so if length of parent field is more than 1. if not, then generate that normally
                     # allows us to edit if parent fields if should/should not be lists despite definition
                     if nested_value.get("type", "") == "list" and nested_value.get("length", "") != "" and nested_value["length"] > 1:
-                        for num_parent_val in range(nested_value["length"]):
-                            with content:
-                                if depth == 0:
-                                    st.write(f"### {key.replace("_", " ")} {num_parent_val+1}")
-                                    st.caption(datacard_dict[key]["description"])
-                                st.write(f"**{key.replace("_", " ")} {num_parent_val+1}**")
-                                render_yaml_portion(
-                                    value,
-                                    path=current_path,
-                                    depth=max(0.75, depth-1.25),
-                                    parent_list=True,
-                                    parent_num=num_parent_val
-                                )
+                        with content:                            
+                            child_fields = [key for key in flattened_fields if key.startswith(widget_key)]
+                            child_field_cols = st.columns(len(child_fields) + 1)
+                            child_field_names = []
+                            for i in range(len(child_fields)):
+                                with child_field_cols[i+1]:
+                                    display_name = str(child_fields[i]).removeprefix(widget_key+".")
+                                    st.write(display_name)
+                                    st.caption(flattened_fields[child_fields[i]]["description"])
+                                    child_field_names.append(display_name)
+
+                            for row_num in range(nested_value["length"]):
+                                row_cols = st.columns(len(child_fields) + 1)
+                                with row_cols[0]:
+                                    st.write(f"**{key.replace("_", " ")} {row_num+1}**")
+                                for i in range(len(child_fields)):
+                                    with row_cols[i+1]:
+                                        field_name = child_fields[i]
+                                        field_dict = flattened_fields[field_name]
+                                        is_required = field_dict["required"]
+                                        actual_field_reqs.setdefault(field_name, is_required)
+
+                                        parts = child_field_names[i].split(".")
+                                        temp_val = value
+                                        for p in parts:
+                                            temp_val = temp_val[p]
+                                        new_value = render_leaf_input(field_dict, field_name, temp_val, row_num)
+                                        if field_dict["type"] != "list":
+                                            updated_values.setdefault(field_name, []).append(new_value)
+                                        else:
+                                            updated_values[field_name] = new_value
+
                     else:
                         with content:
                             if depth == 0:
@@ -1994,9 +2015,7 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                         render_yaml_portion(
                             value,
                             path=current_path,
-                            depth=depth + 1,
-                            parent_list=parent_list,
-                            parent_num=parent_num if parent_list else 0
+                            depth=depth + 1
                         )
                 else:
                     with content:
@@ -2008,12 +2027,8 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                             st.write(key.replace("_", " ") + (" *" if is_required else ""))
                             st.caption(field_dict["description"])
 
-                            new_value = render_leaf_input(field_dict, widget_key, value, parent_num if parent_list else None)
-
-                            if parent_list and field_dict["type"] != "list":
-                                updated_values.setdefault(widget_key, []).append(new_value)
-                            else:
-                                updated_values[widget_key] = new_value
+                            new_value = render_leaf_input(field_dict, widget_key, value)
+                            updated_values[widget_key] = new_value
 
         render_yaml_portion(actual_yaml_struct)
 
