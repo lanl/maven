@@ -536,18 +536,35 @@ trace "osascript (privileged inner script) finished"
 # repro): PyInstaller's onefile bootloader extracts itself into a
 # `_MEI<hash>` directory under TMPDIR, and that hash is derived from the
 # *executable itself*, not randomized per-launch -- so every relaunch of the
-# same binary reuses the same extraction directory. If that extraction gets
-# corrupted (plausible right after the privileged swap, racing the just-
-# killed old process's own bootloader cleanup of that same directory), every
-# subsequent `open -n` retry keeps hitting the identical broken cache and
-# fails identically -- a retry loop alone can never recover from this, only
-# removing the stale directory before the next attempt can. This greps the
-# captured output for that failure signature and removes the named `_MEI*`
-# directory so the next retry is forced to re-extract cleanly.
+# same binary reuses the same extraction directory. Removing that directory
+# only after it's observed to exist (the original version of this loop)
+# turned out not to be enough: real-world traces showed the dlopen failure
+# recurring on every single attempt, with the directory never present when
+# checked -- i.e. the *previous* attempt's bootloader process was often
+# still alive and mid-extraction/mid-cleanup of that same shared path when
+# the next `open -n` fired a second instance at it, so both instances kept
+# clobbering each other's extraction and neither ever finished, which no
+# amount of retrying alone can escape. So each iteration now (a) kills and
+# waits out any process still alive from the previous attempt before
+# retrying, and (b) proactively removes the extraction dir identified by the
+# previous attempt's output, rather than only reacting to a dir found
+# sitting there already-corrupted.
 attempt=1
 max_attempts=60
 relaunched=0
+last_mei=""
 while [ $attempt -le $max_attempts ]; do
+    if [ $attempt -gt 1 ]; then
+        if pgrep -f {q_exe_name} >/dev/null 2>&1; then
+            trace "killing process left over from the previous attempt before retrying (attempt $attempt)"
+            pkill -f {q_exe_name} 2>/dev/null
+            while pgrep -f {q_exe_name} >/dev/null 2>&1; do sleep 0.2; done
+        fi
+        if [ -n "$last_mei" ] && [ -d "$last_mei" ]; then
+            trace "proactively removing extraction dir from previous attempt before retrying: $last_mei (attempt $attempt)"
+            rm -rf "$last_mei"
+        fi
+    fi
     trace "calling open -n on the bundle, attempt $attempt, whoami=$(whoami)"
     : > {q_relaunch_log}
     open -n --stdout {q_relaunch_log} --stderr {q_relaunch_log} {q_bundle}
@@ -569,9 +586,16 @@ while [ $attempt -le $max_attempts ]; do
         # unrelated path -- the -d check below is extra insurance that the
         # path actually exists and is a directory before removing it.
         stale_mei=$(grep -oE "/[^[:space:]]+/_MEI[A-Za-z0-9]+" {q_relaunch_log} | head -n 1)
-        if [ -n "$stale_mei" ] && [ -d "$stale_mei" ]; then
-            trace "removing stale PyInstaller extraction dir $stale_mei (attempt $attempt)"
-            rm -rf "$stale_mei"
+        if [ -n "$stale_mei" ]; then
+            # Remembered (regardless of whether it exists right now) so the
+            # *next* iteration can remove it just before retrying, even if
+            # it only reappears after this check runs -- see last_mei usage
+            # above.
+            last_mei="$stale_mei"
+            if [ -d "$stale_mei" ]; then
+                trace "removing stale PyInstaller extraction dir $stale_mei (attempt $attempt)"
+                rm -rf "$stale_mei"
+            fi
         fi
     fi
     attempt=$((attempt + 1))
