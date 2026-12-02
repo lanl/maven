@@ -103,22 +103,30 @@ def _allow_clipboard_permission(window):
     native CoreWebView2 object through pywebview's internal BrowserView
     registry (there's no public API for this) and auto-allow it. This is
     undocumented pywebview internals, not a public API, so failures here
-    are logged and swallowed rather than crashing the app."""
+    are logged and swallowed rather than crashing the app.
+
+    The `loaded` event that triggers this fires off the WinForms UI thread,
+    but CoreWebView2 can only be touched from that thread - so the actual
+    registration has to be marshalled over with Control.Invoke, same as
+    pywebview's own winforms backend does internally."""
     try:
         import clr
         from webview.util import interop_dll_path
 
         clr.AddReference(interop_dll_path("Microsoft.Web.WebView2.Core.dll"))
         from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind, CoreWebView2PermissionState
+        from System import Func, Type
 
         browser = window.gui.BrowserView.instances[window.uid]
-        core_webview = browser.webview.CoreWebView2
 
         def on_permission_requested(sender, args):
             if args.PermissionKind == CoreWebView2PermissionKind.ClipboardReadWrite:
                 args.State = CoreWebView2PermissionState.Allow
 
-        core_webview.PermissionRequested += on_permission_requested
+        def _register():
+            browser.webview.CoreWebView2.PermissionRequested += on_permission_requested
+
+        browser.Invoke(Func[Type](_register))
     except Exception:
         logger.warning("Could not register WebView2 clipboard permission handler", exc_info=True)
 
@@ -147,7 +155,7 @@ def run_gui(port, splash=None):
         # process once pywebview starts.
         splash.hide()
     logger.info("Opening main window")
-    window = webview.create_window("MAVEN", url, width=1280, height=900)
+    window = webview.create_window("MAVEN", url, width=1280, height=900, text_select=True)
     window.events.closing += _force_exit_soon
     menu = [
         Menu(
