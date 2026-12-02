@@ -42,8 +42,52 @@ def test_handoff_equals_generator_output():
     assert flatten(gen) == flatten(handoff)
 
 
+def test_reason_needs_a_real_quote():
+    from annotate_provenance import check, parse_reply
+    src = {"config_v2.0.yaml": "- reusability.integrity   # 2026-11-27 (Vedant, 1477764): added back,  hidden"}
+    good = {"reason": "Vedant added it back hidden.",
+            "reason_source": {"file": "config_v2.0.yaml", "quote": "(Vedant, 1477764): added back, hidden"}}
+    assert check(dict(good), src)["reason"] == good["reason"]  # whitespace differences are fine
+    made_up = {**good, "reason_source": {"file": "config_v2.0.yaml", "quote": "Genesis requires a checksum"}}
+    r = check(made_up, src)
+    assert r["reason"] == "not recorded" and r["reason_source"] is None and r["dropped_reason"]
+    wrong_file = {**good, "reason_source": {"file": "other.md", "quote": "added back"}}
+    assert check(wrong_file, src)["reason"] == "not recorded"
+    doc = check({"documented_in": {"file": "config_v2.0.yaml", "quote": "added back, hidden"},
+                 "reason": "not recorded", "reason_source": None}, src)
+    assert doc["documented_in"]["quote"] == "added back, hidden" and doc["reason"] == "not recorded"
+    fake_doc = check({"documented_in": {"file": "config_v2.0.yaml", "quote": "removed for GDPR"}}, src)
+    assert fake_doc["documented_in"] is None and fake_doc["dropped_documented_in"]
+    assert parse_reply('Here it is:\n```json\n[{"id": "a"}]\n```') == [{"id": "a"}]
+    help_copy = {"reason": "for clarity", "reason_source": {"file": "config_v2.0.yaml", "quote": "added back"}}
+    r = check(help_copy, src, "Include a person and a group, for clarity.")  # the field's help text is no reason
+    assert r["reason"] == "not recorded" and r["dropped_reason"] == "for clarity"
+
+
+def test_config_lines_match_exact_paths_with_section():
+    from annotate_provenance import config_lines
+    cfg = "hidden:\n  - a.b          # (Vedant) hidden\n  - a.bc\noverrides:\n  a.b.c: {value: X}\n"
+    got = config_lines("a.b.c", cfg)
+    assert got == [{"section": "hidden", "line": "- a.b          # (Vedant) hidden"},
+                   {"section": "overrides", "line": "a.b.c: {value: X}"}]  # a.bc is another field
+
+
+def test_provenance_covers_the_diff():
+    import json
+    from annotate_provenance import entries_of
+    prov = HERE / "provenance" / "genesis_v2.0_provenance.json"
+    diff = json.loads((HERE / "provenance" / "genesis_v2.0_diff.json").read_text(encoding="utf-8"))
+    ids = {e["id"] for e in entries_of(diff)}
+    done = json.loads(prov.read_text(encoding="utf-8"))
+    assert ids == set(done), (sorted(ids - set(done))[:5], sorted(set(done) - ids)[:5])
+    assert all(v.get("description") for v in done.values())
+
+
 if __name__ == "__main__":
+    test_provenance_covers_the_diff()
+    test_config_lines_match_exact_paths_with_section()
     test_diff_kinds()
     test_chain_on_real_versions()
     test_handoff_equals_generator_output()
+    test_reason_needs_a_real_quote()
     print("ok")

@@ -32,6 +32,7 @@ change and a re-run instead of a hand conversion.
 | `v2.0_vs_manual.diff.md` | Differences between the generated v2.0 file and the partial hand-made v2.0 breakdown (`maven/metadata_template/genesis_dc_v2.0_breakdown.yaml`). |
 | `inputs/` | Where you put the downloaded datacard archives. Ignored by git (see `.gitignore`). |
 | `templates/` | Templates kept in git: `genesis_datacard_v2.0.0_vedant.yaml`, Vedant's edited v2.0 template (read by `config_v2.0.yaml`). |
+| `provenance/` | Per-field log of every change from the original v2.0 template to MAVEN's breakdown, scripted or human, with reasons; built by `build_provenance_diff.py` and `annotate_provenance.py` (tests: `test_provenance.py`). See `provenance/README.md`. |
 | `../verify_v12_mapping.py` | The analysis script that established which sources the v1.2 breakdown was built from (section 4.1). |
 
 ---
