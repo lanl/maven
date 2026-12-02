@@ -72,6 +72,28 @@ def test_config_lines_match_exact_paths_with_section():
                    {"section": "overrides", "line": "a.b.c: {value: X}"}]  # a.bc is another field
 
 
+def test_apply_reasons_recorded_inferred_and_rerun():
+    from annotate_provenance import apply_reasons
+    src = {"answers.md": "A1 (Vedant): Yes"}
+    entries = [{"id": "a | x -> v1", "field": "a", "step": "x -> v1", "attributes": {"value": {}}},
+               {"id": "b | x -> v1", "field": "b", "step": "x -> v1", "attributes": {"description": {}}}]
+    groups = [{"id": "g1", "steps": ["v1"], "fields": ["a"],
+               "recorded": {"reason": "R", "source": "answers.md", "quote": "A1 (Vedant): Yes"}},
+              {"id": "g2", "steps": ["v1"], "fields": "*", "only": ["description"],
+               "inferred": {"reason": "I", "evidence": "E", "confidence": "high"}}]
+    done = {e["id"]: {"reason": "not recorded", "reason_source": None, "documented_in": None} for e in entries}
+    for _ in range(2):  # running twice gives the same result
+        assert apply_reasons(done, entries, groups, src) == {"a | x -> v1", "b | x -> v1"}
+    assert done["a | x -> v1"]["reason"] == "R" and "inferred_reason" not in done["a | x -> v1"]
+    assert done["b | x -> v1"]["reason"] == "not recorded" and done["b | x -> v1"]["confidence"] == "high"
+    bad = [{**groups[0], "fields": ["typo"]}]
+    try:
+        apply_reasons(done, entries, bad, src)
+        assert False, "a field path with no entry must fail"
+    except AssertionError as err:
+        assert "typo" in str(err)
+
+
 def test_provenance_covers_the_diff():
     import json
     from annotate_provenance import entries_of
@@ -85,6 +107,7 @@ def test_provenance_covers_the_diff():
 
 if __name__ == "__main__":
     test_provenance_covers_the_diff()
+    test_apply_reasons_recorded_inferred_and_rerun()
     test_config_lines_match_exact_paths_with_section()
     test_diff_kinds()
     test_chain_on_real_versions()

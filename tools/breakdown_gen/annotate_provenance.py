@@ -114,6 +114,43 @@ def check(ann, sources, help_txt=""):
     return ann
 
 
+INFERRED_KEYS = ("inferred_reason", "evidence", "confidence")
+
+
+def apply_reasons(done, entries, groups, sources):
+    """Add the hand-written reasons of reasons_<version>.yaml (first matching group wins). Re-runnable: what an
+    earlier run added (marked `reason_added_by`) is cleared first."""
+    for ann in done.values():
+        if ann.pop("reason_added_by", None):
+            for k in INFERRED_KEYS:
+                ann.pop(k, None)
+            ann["reason"], ann["reason_source"] = NOT_RECORDED, None
+    taken = set()
+    for g in groups:
+        hits = [e for e in entries if e["id"] in done and e["id"] not in taken
+                and e["step"].split(" -> ")[1] in g["steps"]
+                and (g["fields"] == "*" or e["field"] in g["fields"])
+                and (not g.get("only") or set(e.get("attributes") or ["<added/removed>"]) <= set(g["only"]))]
+        if g["fields"] != "*":  # a typo in a field path must not pass silently
+            missing = set(g["fields"]) - {e["field"] for e in hits}
+            assert not missing, f"{g['id']}: no entry for {sorted(missing)}"
+        for e in hits:
+            ann, rec = done[e["id"]], g.get("recorded")
+            if rec:
+                ann.update(reason=rec["reason"], reason_source={"file": rec["source"], "quote": rec["quote"]})
+                ann.pop("dropped_reason", None)
+                check(ann, sources)
+                assert ann["reason"] == rec["reason"], f"{g['id']}: quote not found in {rec['source']}"
+            else:
+                inf = g["inferred"]
+                ann.update(inferred_reason=inf["reason"], evidence=inf["evidence"], confidence=inf["confidence"])
+            if g.get("decided_by"):
+                ann["decided_by"] = g["decided_by"]
+            ann["reason_added_by"] = g["id"]
+            taken.add(e["id"])
+    return taken
+
+
 def make_llm():
     for line in (Path.home() / ".maven_config" / "ai_api_keys.txt").read_text(encoding="utf-8").splitlines():
         k, _, v = line.partition("=")
@@ -134,6 +171,7 @@ def main():
     ap.add_argument("--step", help="only the step that leads to this version id, e.g. v8_final")
     ap.add_argument("--batch", type=int, default=25)
     ap.add_argument("--dry-run", action="store_true", help="print the first prompt and stop")
+    ap.add_argument("--reasons", help="hand-written reasons to add, e.g. provenance/reasons_v2.0.yaml")
     a = ap.parse_args()
 
     diff = json.loads(Path(a.diff).read_text(encoding="utf-8"))
@@ -169,9 +207,15 @@ def main():
                 done[e["id"]] = check(by_id[e["id"]], sources, help_text(e))
         out_path.write_text(json.dumps(done, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
         print(f"  batch {i // a.batch + 1}: {sum(e['id'] in by_id for e in batch)}/{len(batch)} annotated")
+    if a.reasons and not a.dry_run:
+        groups = yaml.safe_load(Path(a.reasons).read_text(encoding="utf-8"))
+        print(f"{len(apply_reasons(done, entries, groups, sources))} entries got a reason from {a.reasons}")
+        out_path.write_text(json.dumps(done, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     kept = sum(v["reason"] != NOT_RECORDED for v in done.values())
     documented = sum(v.get("documented_in") is not None for v in done.values())
-    print(f"wrote {out_path}: {len(done)} annotated, {documented} documented in a source, {kept} with a checked reason")
+    inferred = sum("inferred_reason" in v for v in done.values())
+    print(f"wrote {out_path}: {len(done)} annotated, {documented} documented in a source, {kept} with a checked "
+          f"reason, {inferred} with an inferred reason")
 
 
 if __name__ == "__main__":

@@ -1,24 +1,17 @@
-# Open reasons for the v2.0 breakdown changes
+# Open reasons for the v2.0 breakdown changes: CLOSED (2026-12-02)
 
-61 of Vedant's changes have no reason in any source (`"reason": "not recorded"` in
-`genesis_v2.0_provenance.json`). Most can be inferred from the template, config and code; those will be
-added as inferred reasons, kept apart from recorded ones. The four below could not be inferred and were
-asked on 2026-12-01 (status: waiting for an answer).
+61 of Vedant's changes had no reason in any source after the LLM run. Four questions were asked on
+2026-12-01 and answered on 2026-12-02 (`vedant_answers_2026-12-02.md`); those answers are now recorded
+reasons. The rest are inferred reasons with evidence and confidence. Both are in `reasons_v2.0.yaml` and
+applied to `genesis_v2.0_provenance.json` with `annotate_provenance.py --reasons`.
 
-1. **List blocks made single entries** (Vedant's template edit): `change_log`, `created_by`, `contact`,
-   `identification.additional_ids`, `access.intended_repositories`, `intended_repositories.data_services`,
-   `provenance.source_data`. Why one entry instead of a list; the same reason for all seven?
-2. **"Required if you add ..." removed** (11-27) from the sub-field descriptions of
-   `additional_contacts.person`, `facilities.name`, `related_resources.software`,
-   `related_resources.ai_models` and `rights_release_records.agreement_type`. Too long or confusing, or
-   because MAVEN cannot enforce "required once an entry is added"?
-3. **`related_resources.software` and `ai_models`**: list length 3 -> 2. Why 2?
-4. **`reusability.integrity`**: on the list of fields to drop, then added back hidden (11-27) with
-   `checksum_available = No` in every datacard. Why back, and is "No" because MAVEN computes no checksums?
+| Question | Answer | Recorded for |
+|---|---|---|
+| 1. Seven list blocks made single entries | Yes: same reason for all seven; MAVEN only creates the first version | 7 entries (`lists_single_entry`) |
+| 2. "Required if you add ..." removed | Yes (to a question offering both: too long or confusing, and MAVEN cannot enforce it) | 10 entries (`required_prefix_removed`) |
+| 3. software / ai_models length 2 | Lengths depend on the field; rarely 3 software tools or AI models | 2 entries (`list_length_2`) |
+| 4. `reusability.integrity` back, hidden, No | Martha Dix asked for it; MAVEN computes no checksums until Tier 2 extraction is integrated | 5 entries (`integrity_back_hidden`, decided by Martha Dix) |
 
-Inferred with high confidence (to be recorded as inferred, with evidence): version fields back to the string
-`"1.0.0"` (semantic versioning, as in the template); `creation_method = Hybrid` (AI fills, a person
-reviews); `created_by` pre-filled with URSA and `change_log.summary = "Initial datacard creation"` (MAVEN's
-agent writes the first version); `object_type = Dataset` (MAVEN describes datasets only);
-`osti_elink2_metadata_compliant = Unknown` ("Ask genesis all team if needed"); about 30 description
-rewordings on 11-12 and 11-27 (editorial, commit "minor edits to breakdown v2.0 descriptions").
+Inferred (high confidence): version strings, `creation_method = Hybrid`, `created_by` / URSA / change_log
+summary, `object_type = Dataset`, `osti_elink2_metadata_compliant = Unknown`, and 26 editorial description
+edits (37 entries).

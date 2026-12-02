@@ -1,0 +1,121 @@
+# Reasons added after the LLM run, applied by annotate_provenance.py --reasons.
+# Each group matches entries by destination version (`steps`) and `fields` (exact paths, or "*" = every entry
+# of those steps, optionally only those whose changed attributes are all in `only`). The first matching group
+# wins. A group gives either:
+#   recorded: a reason a person wrote down; its quote is checked word for word against the named source
+#   inferred: a reason no source states, with the evidence it rests on and a confidence (high / medium / low);
+#             `reason` stays "not recorded"
+
+# --- Recorded: Vedant's answers (vedant_answers_2026-12-02.md) ---
+
+- id: lists_single_entry
+  steps: [v1_vedant_template]
+  fields: [discoverability.datacard.change_log, discoverability.datacard.created_by, discoverability.contact,
+           discoverability.identification.additional_ids, accessibility.access.intended_repositories,
+           accessibility.access.intended_repositories.data_services, interoperability.provenance.source_data]
+  recorded:
+    reason: Same reason for all seven lists; MAVEN only creates the first version of a datacard, so one entry is enough.
+    source: vedant_answers_2026-12-02.md
+    quote: "A1 (Vedant): Yes"
+
+- id: required_prefix_removed
+  steps: [v7_vedant_descriptions_1127]
+  fields: [discoverability.additional_contacts.person.given_name, discoverability.additional_contacts.person.family_name,
+           discoverability.additional_contacts.person.role, discoverability.facilities.name,
+           interoperability.related_resources.software.name, interoperability.related_resources.software.role,
+           interoperability.related_resources.software.relationship, interoperability.related_resources.ai_models.name,
+           interoperability.related_resources.ai_models.accessed_date,
+           governed_use.non_sensitivity_governance_metadata.rights_release_records.agreement_type]
+  recorded:
+    reason: >-
+      The prefix was too long or confusing, and MAVEN cannot enforce "required once an entry is added"
+      (Vedant answered "Yes" to the question that offered both).
+    source: vedant_answers_2026-12-02.md
+    quote: "A2 (Vedant): Yes"
+
+- id: list_length_2
+  steps: [v7_vedant_descriptions_1127]
+  fields: [interoperability.related_resources.software, interoperability.related_resources.ai_models]
+  recorded:
+    reason: List lengths depend on the field; a dataset will rarely use 3 software tools or AI models.
+    source: vedant_answers_2026-12-02.md
+    quote: "There probably won't be 3 software/ai models used for example"
+
+- id: integrity_back_hidden
+  steps: [v8_final]
+  fields: [reusability.integrity, reusability.integrity.checksum_available, reusability.integrity.checksum_type,
+           reusability.integrity.checksum_value, reusability.integrity.fixity_policy]
+  decided_by: Martha Dix (applied by Vedant)
+  recorded:
+    reason: >-
+      Martha Dix asked for it back as a hidden field with default No. MAVEN does not compute checksums yet; it
+      will once the Tier 2 metadata extraction code is integrated.
+    source: vedant_answers_2026-12-02.md
+    quote: "Martha Dix asked to add it back as a hidden field with a default value of No."
+
+# --- Recorded: Ryan's description rewrite (commit message) ---
+
+- id: ryan_descriptions
+  steps: [v6_ryan_descriptions_1125]
+  fields: "*"
+  recorded:
+    reason: Descriptions were rewritten so each one says what the user has to do.
+    source: commit messages
+    quote: "Rewrite v2.0 breakdown descriptions so each says what the user has to do"
+
+# --- Inferred (not stated by anyone) ---
+
+- id: version_string
+  steps: [v4_vedant_manual_1112, v7_vedant_descriptions_1127]
+  fields: [discoverability.datacard.template_version, discoverability.datacard.datacard_version,
+           discoverability.datacard.change_log.datacard_version]
+  inferred:
+    reason: >-
+      Versions use semantic versioning (MAJOR.MINOR.PATCH), which is a string such as "1.0.0", not a number.
+      The number 1.0 set on 11-12 looks like a slip that was reverted on 11-27.
+    evidence: 'Template: datacard_version: "1.0.0" # ... Use semantic versioning: MAJOR.MINOR.PATCH'
+    confidence: high
+
+- id: creation_hybrid
+  steps: [v4_vedant_manual_1112]
+  fields: [discoverability.datacard.creation_method]
+  inferred:
+    reason: MAVEN's AI fills the datacard and a person reviews it, which is the template's "Hybrid".
+    evidence: >-
+      Template: Allowed values: Manual | Automated | Hybrid. Config created_by.description: "Combination of an
+      AI model generating metadata, a software interfacing person and AI model, and a person".
+    confidence: high
+
+- id: created_by_maven
+  steps: [v4_vedant_manual_1112]
+  fields: [discoverability.datacard.created_by.description, discoverability.datacard.created_by.creator.software.name,
+           discoverability.datacard.change_log.summary]
+  inferred:
+    reason: MAVEN, through its URSA agent, always writes the first version of the datacard, so these are the same for every datacard.
+    evidence: "maven/app.py imports ursa.agents.chat_agent.ChatAgent; Vedant's answer A1 (MAVEN only creates the first version)."
+    confidence: high
+
+- id: object_type_dataset
+  steps: [v7_vedant_descriptions_1127]
+  fields: [discoverability.dataset_description.tags.object_type]
+  inferred:
+    reason: MAVEN only makes datacards for datasets, so Dataset is the only possible value and the user is not asked.
+    evidence: "Template: Allowed values: Dataset | Model | Software | AI_Agent | Infrastructure | Resource | Other"
+    confidence: high
+
+- id: osti_unknown
+  steps: [v5_vedant_manual_1123]
+  fields: [governed_use.compliance.osti_elink2_metadata_compliant]
+  inferred:
+    reason: Compliance is not known when the datacard is made; the Genesis team decides it.
+    evidence: 'Vedant''s document: "osti_elink2_metadata_compliant: Unknown / Ask genesis all team if needed"'
+    confidence: high
+
+- id: editorial_wording
+  steps: [v4_vedant_manual_1112, v7_vedant_descriptions_1127]
+  fields: "*"
+  only: [description]
+  inferred:
+    reason: Editorial rewording for clarity; no other reason.
+    evidence: 'Commit d9c60c7: "minor edits to breakdown v2.0 descriptions"; the edits change wording only.'
+    confidence: high
