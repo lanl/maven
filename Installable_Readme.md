@@ -157,3 +157,10 @@ time.
   approach that works across both the common case and managed deployments
   where the user can't write to the install location at all; revisit if the
   extra prompt turns out to be more annoying than useful.
+- **macOS relaunch retries now self-heal between attempts**: the app
+  sometimes failed to reopen after a self-update because retrying `open -n`
+  could race against a still-alive process (or extraction directory) from
+  the previous attempt, both pinned to the same hash-derived PyInstaller
+  temp path. Each retry now kills any leftover process and clears that path
+  before trying again (see `updater.py`); still being validated against
+  real update traffic.
