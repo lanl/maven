@@ -29,6 +29,8 @@ def find_available_port():
 
 def main():
     APP = os.path.join(os.path.dirname(__file__), "app.py")
+    # Remote: bind a random PORT on the remote host (avoids clashes between users)
+    # and tunnel it to the fixed LOCAL_PORT on the user's machine.
     PORT = find_available_port()
     LOCAL_PORT = 8505
 
@@ -56,6 +58,7 @@ def main():
 
         print("\nKeep the tunnel connection open while using MAVEN")
     else:
+        # Local: no tunnel needed, so bind the same fixed port directly.
         PORT = 8505
 
         if os.name != "nt":
@@ -67,6 +70,8 @@ def main():
             subprocess.run(f'for /f "tokens=5" %a in (\'netstat -ano ^| findstr :{PORT} ^| findstr LISTENING\') do taskkill /F /PID %a >nul 2>&1',
                             shell=True, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    # Streamlit itself has no auth, so put a random path component in the URL
+    # to stop others on the same machine/network from reaching the app via the port alone.
     secret_url_component = secrets.token_urlsafe(12)
 
     if os.name != "nt":

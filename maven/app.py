@@ -76,6 +76,7 @@ import socket
 import re
 import sys
 import tempfile
+# any import failure here is almost always a stale CA bundle / TLS interception, not a missing package
 try:
     from openai import OpenAI
 except Exception:
@@ -170,7 +171,7 @@ REVIEW_SECTION_IDX = -1
 FOLLOWUP_SECTION_IDX = -2
 
 SECTION_BY_IDX = {s["section_idx"]: s for s in SECTIONS}
-# exclude section 0 from all questions
+# exclude section 0: it's raw intake fields (title, contacts), not an AI-answerable question
 ALL_QUESTIONS = {q["id"]:q.get("full_text", q["label"]) for s in SECTIONS for q in s["questions"] if s["section_idx"] != 0}
 
 
@@ -289,6 +290,8 @@ def load_env_keys() -> None:
 
 
 def get_db(db_path: str) -> DSI:
+    # master db stays on the default (sqlite) backend with check_same_thread=False
+    # since Streamlit reruns can hit it from multiple threads; DuckDB doesn't support that
     if db_path == get_master_db_name():
         return DSI(db_path, check_same_thread=False, silence_messages=True)
     return DSI(db_path, backend_name="DuckDB", silence_messages=True)
@@ -349,6 +352,8 @@ def create_master_db():
 
         for db in db_paths:
             if os.path.exists(db) and store.t.identify_backend(db).lower() == "sqlite":
+                # DSI can't read and write the same path at once, so free the original
+                # path via a backup copy before regenerating it as DuckDB
                 shutil.copy2(db, db+".backup")
                 os.remove(db)
                 temp_store = DSI(db+".backup", check_same_thread=False, silence_messages=True)
@@ -365,6 +370,8 @@ def create_tier1_db(db_path: str):
 
     store = get_db(db_path)
     store.read(project_dict, "Collection", DATASHEET_TABLE)
+    # DSI has no schema-version concept, so stamp the raw connection ourselves
+    # so future migrations know this db's version
     migrations.stamp_current_version(store.main_backend_obj.con, "tier1")
     store.close()
 
@@ -446,6 +453,7 @@ def get_tier1_table(project_id: int, check_exists=False) -> dict | bool:
         store.close()
         return {}
     tier1_vals = store.get_table(TIER1_YAML_TABLE, collection=True).iloc[0]
+    # DuckDB returns array columns as numpy arrays; downstream code does list ops on these fields
     tier1_dict = tier1_vals.map(lambda value: value.tolist() if isinstance(value, np.ndarray) else value).to_dict()
     store.close()
     return tier1_dict
@@ -460,6 +468,8 @@ def delete_project(qid: int) -> None:
     if os.path.exists(tier2_path):
         os.remove(tier2_path)
 
+    # HPC move creates a throwaway copy of the tier2 db without the "_tier2" suffix
+    # to upload under the project's plain name; clean that up too
     tier2_temp_path = "".join(tier2_path.rsplit("_tier2", 1))
     if os.path.exists(tier2_temp_path):
         os.remove(tier2_temp_path)
@@ -509,7 +519,8 @@ def get_tier1_fields():
 
 
 def flattened_tier1_fields(yaml_dict: dict, parent_lists = False):
-
+    # dual-purpose: parent_lists=False flattens leaf fields; parent_lists=True instead
+    # returns list-typed *parent* nodes (used to pad/replicate their children)
     def walk(field, path, result, parent_lists):
         children = {}
         value = field.get("value")
@@ -542,6 +553,7 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
         if flattened_dict["type"] == "list":
             max_length = flattened_dict["length"]
             if tier1_dict[field_name] in ("", None):
+                # skip padding if this field just mirrors another field's value (mapping) -- it's overwritten later anyway
                 if flattened_dict["mapping"] is None:
                     leaf_value.extend([None] * max(0, max_length - len(leaf_value)))
                 tier1_dict[field_name] = leaf_value
@@ -550,6 +562,7 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
                     padded_list = tier1_dict[field_name] + [None] * max(0, max_length - len(tier1_dict[field_name]))
                     tier1_dict[field_name] = padded_list
                 elif len(tier1_dict[field_name]) > max_length:
+                    # defensive: nothing guarantees the AI model respects the schema's max list length
                     tier1_dict[field_name] = tier1_dict[field_name][:max_length]
             else:
                 st.error(f"{field_name} value in AI model output must be empty string or list. Try again.")
@@ -558,6 +571,7 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
             val = tier1_dict[field_name]
             if isinstance(val, list):
                 val = val[0] if val else ""
+            # guard against the AI model hallucinating a dropdown value outside the allowed options
             tier1_dict[field_name] = val if val in flattened_dict["options"] else ""
         elif tier1_dict[field_name] in ("", None):
             tier1_dict[field_name] = leaf_value
@@ -576,6 +590,7 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
     datacard_filename = full_proj_name + DATACARD_SUFFIX
     today_date = date.today().isoformat()
     ai_model_name = os.getenv("AI_MODEL").removeprefix("openai:")
+    # assumes a 5-char family prefix like "gpt-4" before the version/date suffix
     match = re.search(r"\d.*", ai_model_name[5:])
     model_version = match.group() if match else ""
     ursa_version = version("ursa-ai")
@@ -601,6 +616,7 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
     list_parents = flattened_tier1_fields(datacard_dict, True)
     for key, value in tier1_dict.items():
         for parent_name, parent_dict in list_parents.items():
+            # substring match on purpose (parent paths are dot-prefixes of child paths)
             if parent_name in key:
                 tier1_dict[key] = [value] + [None] * (parent_dict["length"] - 1)
                 break
@@ -628,6 +644,7 @@ def complete_optional_fields(flattened_yaml_dict: dict[str, str],
             "accessibility.access.intended_repositories.is_primary": "Yes",
             "accessibility.access.intended_repositories.date_deposited": today_date,
             "accessibility.access.intended_repositories.data_services.name": "DSI",
+            # DSI has no network endpoint; "endpoint" here documents how to obtain the tool instead
             "accessibility.access.intended_repositories.data_services.endpoint": "pip install dsi-workflow",
             "accessibility.access.intended_repositories.data_services.authentication": "Certificate",
             "accessibility.access.intended_repositories.data_services.version": dsi_py_version,
@@ -804,6 +821,7 @@ def move_into_group(data, original_key, group_key):
         return
 
     # Create the group at the original key's current position.
+    # rebuilt (not appended) so the group lands where original_key was, preserving field order.
     rebuilt = {}
 
     for key, current_value in data.items():
@@ -843,6 +861,7 @@ def generate_tier1_datacard(qid: int, output_file: str, hpc_name = None, hpc_cam
     list_parents = flattened_tier1_fields(datacard_dict, True).keys()
     for original_key in list(flattened_fields_dict.keys()):
         for parent_name in list_parents:
+            # substring match on dotted path; break so only the first (innermost) matching parent wins
             if parent_name in original_key:
                 move_into_group(flattened_fields_dict, original_key, parent_name)
                 break
@@ -858,11 +877,13 @@ def generate_tier1_datacard(qid: int, output_file: str, hpc_name = None, hpc_cam
         current[keys[-1]] = value
 
     front_matter = {
+        # ResourceURI only set for projects already migrated to HPC
         **({"ResourceURI": f"{hpc_name}:{hpc_campaign_path}"} if hpc_name is not None else {}),
         **yaml_portion,
     }
 
     with open(output_file, "w", encoding="utf-8") as f:
+        # sort_keys=False keeps schema-defined field order, not alphabetical
         yaml.dump(front_matter, f, Dumper=LeafListDumper, default_flow_style=False, sort_keys=False)
 
 
@@ -1121,6 +1142,8 @@ def apply_section_updates(section_idx: int, qid_token: str) -> Dict[str, Any]:
                 continue
             val = st.session_state[key]
 
+            # master table caches project_name separately; must sync immediately or the
+            # project list elsewhere in the app shows the stale name
             if section_idx == 0 and qid_token != "draft" and col == "project_name":
                 maven_db_store = get_db(get_master_db_name())
                 maven_db_store.query(f"UPDATE {PROJECTS_TABLE} SET project_name = ? WHERE project_id = ?", 
@@ -1572,6 +1595,7 @@ def kerberos_check():
                 st.error("Invalid Kerberos ticket; must resemble 'user@lanl.gov'. Change existing ticket and try again.")
             st.stop()
 
+        # a numeric principal or digit-bearing realm usually means the wrong (service/host) ticket is active
         if username.isnumeric():
             st.error(f"Select the Kerberos ticket with an alphabetical username not '{username}'")
             st.stop()
@@ -1677,6 +1701,8 @@ def update_maven_dir_dialog():
             store = get_db(get_master_db_name())
             if MIGRATED_TABLE in store.list(True):
                 curr_migrated_tbl = store.get_table(MIGRATED_TABLE, True, True)
+                # migrated project paths are stored as absolute strings; must rewrite the
+                # prefix here or they break after moving the MAVEN dir
                 mask = curr_migrated_tbl["project_files"].str.startswith(curr_dir, na=False)
 
                 curr_migrated_tbl.loc[mask, "project_files"] = (
@@ -1876,6 +1902,7 @@ def generate_tier1_yaml(datasheet_df, datacard_dict, reference_guide, flattened_
             ai_model_error_msg = str(e)
     
     if ai_model_error_msg is not None:
+        # heuristic: the AI client raises this text specifically when the endpoint is unreachable
         if "connection error" in ai_model_error_msg.lower():
             st.error("Cannot access AI Model. Ensure you are on the correct network.")
         else:
@@ -2072,6 +2099,7 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
         for col, val in updated_values.items():
             field_required_bool = actual_field_reqs[col]
             if isinstance(val, list) and field_required_bool:
+                # only the first list item's widget key is flagged; later empty items aren't individually highlighted
                 if all(v is None or (isinstance(v, str) and not v.strip()) for v in val):
                     invalid_fields.append(f"{col}_0")
             elif field_required_bool:
@@ -2085,6 +2113,7 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
         else:
             st.session_state.invalid_fields = []
             for field_name, field_val_dict in flattened_fields.items():
+                # some schema fields are aliases of another field; keep them in sync by copying
                 if field_val_dict["mapping"] is not None:
                     mapped_field_name = field_val_dict["mapping"]
                     updated_values[field_name] = updated_values[mapped_field_name]
@@ -2093,6 +2122,7 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
 
             tier1_db = get_tier1_db_path(qid)
             store = get_db(tier1_db)
+            # no WHERE clause is intentional: this table holds exactly one row per project
             query = (f'UPDATE {TIER1_YAML_TABLE} SET ' + ", ".join(f'"{k}" = ?' for k in updated_values))
             store.query(query, params=list(updated_values.values()))
             store.close()
@@ -2336,6 +2366,7 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
                 qid = int(st.session_state.active_qid)
                 token = _qid_token(qid)
                 sec = int(st.session_state.section_idx)
+                # skip save on review/followup screens (SECTION_BY_IDX has no entry for -1/-2)
                 if sec in SECTION_BY_IDX:
                     updates = apply_section_updates(sec, token)
                     update_datasheet(qid, updates)
@@ -2713,6 +2744,8 @@ if st.session_state.screen == "datasheet":
         with back_col:
             if st.button("⬅ Back", width="stretch"):
                 qid = int(st.session_state.active_qid)
+                # NOTE: only_next already guarantees section_idx is in SECTION_BY_IDX here,
+                # so the elif/else branches below look unreachable as written.
                 if section_idx in SECTION_BY_IDX:
                     updates = apply_section_updates(section_idx, token)
                     update_datasheet(qid, updates)
@@ -2908,6 +2941,7 @@ elif st.session_state.screen == "tier1":
     needs_tier1_migration = tier1_dict and any("westBoundLongitude" in field_name for field_name in tier1_dict)
 
     if needs_tier1 and datasheet_df.empty:
+        # both tier1 and datasheet missing means an orphaned project row; clean it up instead of crashing below
         delete_project(qid)
         st.session_state.active_qid = None
         st.session_state.section_idx = 0
@@ -2928,7 +2962,7 @@ elif st.session_state.screen == "tier1":
                 store.query(f"ALTER TABLE {table_name} RENAME TO {old_table_name}")
                 
                 old_df = store.get_table(old_table_name, True, True)
-                old_df.iloc[0, 1:] = None
+                old_df.iloc[0, 1:] = None  # col 0 is the dsi_table_name col required by update(); leave it
                 store.update(old_df)
 
         store.read(tier1_dict_new, "Collection", table_name=TIER1_YAML_TABLE)
@@ -3020,6 +3054,7 @@ elif st.session_state.screen == "hpc_move":
 
     st.title("Move Data and Metadata to HPC")
 
+    # check .exe explicitly -- PATHEXT isn't reliably set in this app's launch environment on Windows
     plink = shutil.which("plink.exe") or shutil.which("plink")
     pscp = shutil.which("pscp.exe") or shutil.which("pscp")
 
@@ -3042,6 +3077,8 @@ elif st.session_state.screen == "hpc_move":
                     label_visibility="collapsed", horizontal=True)
             if new_using_ssh_value is not None:
                 tier2_store = get_db(tier2_db_path)
+                # this is a single-row settings table: first write must INSERT via read(),
+                # subsequent edits must UPDATE directly
                 if using_ssh == "":
                     tier2_store.read({"using_ssh":new_using_ssh_value}, "Collection", TIER_2_TABLE)
                 else:
@@ -3235,6 +3272,8 @@ elif st.session_state.screen == "hpc_move":
             else:
                 hpc_staging_path = PurePosixPath(hpc_staging_input)
 
+            # when the app runs directly on an HPC node (no separate client machine),
+            # the staging dir stands in for "local data" for this guard
             is_lanl_remote = is_remote and "lanl.gov" in socket.getfqdn().lower()
             data_input = hpc_staging_input if is_lanl_remote else local_data_input
             label = "HPC Staging Directory" if is_lanl_remote else "Local Data Location"
@@ -3335,7 +3374,7 @@ elif st.session_state.screen == "hpc_move":
                 updated_tier2_dict["hpc_system"] = socket.getfqdn()
 
                 if user_group_input:
-                    import grp
+                    import grp  # POSIX-only; import locally so Windows builds still import this module
                     try:
                         grp.getgrnam(user_group_input)
                     except KeyError:
@@ -3367,8 +3406,12 @@ elif st.session_state.screen == "hpc_move":
                 with st.spinner(f"Validating HPC field inputs {spinner_msg}"):
                     putty_error = None
                     if locations_tbl["using_ssh"].iloc[0].lower() == "putty":
+                        # -v is needed so plink emits the diagnostic text matched below;
+                        # -no-antispoof avoids hanging on a fake password prompt
                         cmd = [plink, "-v", "-no-antispoof", "-load", hpc_system_input, "echo", "test"]
                         try:
+                            # a misconfigured GSSAPI/CAPI cert makes plink hang rather than error,
+                            # so the timeout is the only way to detect that failure mode
                             result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=15)
                         except subprocess.TimeoutExpired as exc:
                             def as_text(value):
@@ -3379,6 +3422,8 @@ elif st.session_state.screen == "hpc_move":
                                 return value
                             stdout = as_text(exc.stdout)
                             stderr = as_text(exc.stderr)
+                            # NOTE: not elif-chained, so if "Using username" is also absent from stderr,
+                            # the GSSAPI message set here gets overwritten by the branch below
                             if "GSSAPI authentication initialisation failed" in stderr:
                                 putty_error = dedent("""Need to set CAPI Cert for your session in PuTTY app:
                                 1. Open PuTTY app, select the session you were using and  **Load** it. Remember the Host Name field.
@@ -3430,6 +3475,7 @@ elif st.session_state.screen == "hpc_move":
                     else:
                         spinner_msg = f"— check the terminal for 2/{num_prompts} password prompts..."
                 with st.spinner(f"Validating HPC field inputs {spinner_msg}"):
+                    # not shlex-quoted like the getent check further below -- assumes paths never contain quotes/$
                     if locations_tbl["using_ssh"].iloc[0].lower() == "putty":
                         cmd = [plink, "-no-antispoof", "-load", hpc_system_input, f'cd "{hpc_staging_input}" && pwd && ls']
                     else:
@@ -3501,7 +3547,7 @@ elif st.session_state.screen == "hpc_move":
                         result = subprocess.run(cmd, capture_output=True, text=True, check=False)
                     if result.returncode != 0:
                         if os.name == "nt":
-                            ("View error on app")
+                            ("View error on app")  # BUG: missing print() -- this is currently a no-op
                         st.error("User Group does not exist on this HPC")
                         st.code(result.stderr)
                         st.session_state.validating_tier2 = False
@@ -3607,6 +3653,9 @@ elif st.session_state.screen == "hpc_move":
                             else:
                                 spinner_msg = "— check the terminal for 1 password prompt..."
                         with st.spinner(f"Checking HPC Campaign for projects {spinner_msg}"):
+                            # username, bashrc detection, and campaign listing are combined into one
+                            # remote call to avoid extra password prompts; bashrc_path is cached below
+                            # since later steps must source it remotely before "module load" works non-interactively
                             remote_script = (
                                 'id -un && '
                                 'if [ -f /etc/bashrc ]; then '
@@ -3642,6 +3691,8 @@ elif st.session_state.screen == "hpc_move":
                             st.stop()
                         st.session_state.bashrc_path = bashrc_path
 
+                        # only override for PuTTY: a saved session name isn't necessarily the login
+                        # username, but for plain ssh the user already typed user@host explicitly
                         if using_ssh.lower() == "putty":
                             username = username1.strip()
 
@@ -3712,6 +3763,7 @@ elif st.session_state.screen == "hpc_move":
 
             if local_data.lower() == "n/a":
                 shell = os.environ.get("SHELL")
+                # module avail writes to stderr by convention, not stdout
                 pfcp_result = subprocess.run(["module avail marfs"], shell=True, executable=shell, capture_output=True)
                 conduit_result = subprocess.run(["module avail conduit"], shell=True, executable=shell, capture_output=True)
                 if "marfs-x86_64" in str(pfcp_result.stderr):
@@ -3746,6 +3798,8 @@ elif st.session_state.screen == "hpc_move":
                         except Exception as e:
                             scratch_move_error = e
                 else:
+                    # POSIX routes auth prompts through the in-app GUI patch (install_dsi_pty_patches);
+                    # Windows has no such patch, hence the direct call + spinner above instead
                     outcome = run_sync_call_with_gui_auth(
                         "scratch_to_campaign_move", _do_scratch_to_campaign_move,
                         f"Moving data to HPC campaign with `{copy_tool}`")
@@ -3770,6 +3824,8 @@ elif st.session_state.screen == "hpc_move":
                     Path(endpoint_txt_name).chmod(0o644)
 
                     if copy_tool == "conduit":
+                        # conduit is usually a shell alias, not a binary on PATH; recover the real
+                        # invocation from "type conduit" so Popen (no shell) can run it directly
                         result = subprocess.run(["bash", "-lc", "type conduit"], capture_output=True, text=True)
                         copy_command = str(result.stdout).split()
                         for idx, s in enumerate(copy_command):
@@ -3784,6 +3840,8 @@ elif st.session_state.screen == "hpc_move":
 
                 if process.returncode != 0:
                     st.error("Registering this project in the DIANA catalog failed")
+                    # empirically this unrelated Python warning is how pfcp/conduit surfaces a
+                    # permission failure on this HPC; used as a proxy signal for a clearer message
                     if any("SyntaxWarning: invalid escape sequence" in text for text in (stdout, stderr)):
                         st.code(f"Unable to move '{proj_name}' to {hpc_campaign}. Verify you have write permissions.")
                     else:
@@ -3996,6 +4054,7 @@ elif st.session_state.screen == "hpc_move":
                         else:
                             spinner_msg = "— check the terminal for 1 password prompt..."
                     with st.spinner(f"Updating data group and access permissions on HPC Campaign {spinner_msg}"):
+                        # chgrp/chmod are chained into one ssh/plink call to avoid a second password prompt
                         change_cmd_string = ""
                         if user_group:
                             change_cmd_string = f"chgrp -R {user_group} {full_campaign_path}"
