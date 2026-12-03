@@ -481,7 +481,7 @@ def flattened_tier1_fields(yaml_dict: dict, parent_lists = False):
         if not children and not parent_lists:
             result[path] = field
             return
-        if children and parent_lists and "type" in field.keys():
+        if children and parent_lists and "type" in field.keys() and field["length"] > 1:
             result.append(path)
             return
 
@@ -1851,23 +1851,29 @@ def generate_tier1_yaml(datasheet_df, datacard_dict, reference_guide, flattened_
     return complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
 
 
-def highlight_invalid_field(field_type, label):
+def highlight_invalid_field(field_type, label, options, parent_num):
     if label not in st.session_state.invalid_fields:
         return
 
-    input_test_ids = {
-        "string": "stTextInput",
-        "dropdown": "stSelectbox",
-        "int": "stNumberInput",
-    }
+    if field_type == "dropdown" and parent_num is None and options is not None and len(options) <=10:
+        field_type = "segmented"
 
-    test_id = input_test_ids[field_type]
+    if field_type == "segmented":
+        selector = f'div[data-testid="stButtonGroup"] [aria-label="{label}"]'
+    else:
+        input_test_ids = {
+            "string": "stTextInput",
+            "dropdown": "stSelectbox",
+            "int": "stNumberInput",
+        }
+
+        test_id = input_test_ids[field_type]
+        selector = f'div[data-testid="{test_id}"]:has(input[aria-label="{label}"]) input'
+
     st.markdown(
         f"""
         <style>
-        div[data-testid="{test_id}"]:has(
-            input[aria-label="{label}"]
-        ) input {{
+        {selector} {{
             border: 5px solid red !important;
             border-radius: 8px !important;
         }}
@@ -1879,6 +1885,11 @@ def highlight_invalid_field(field_type, label):
 
 def add_list_item(count_key):
     st.session_state[count_key] += 1
+
+
+def delete_list_item(count_key):
+    if st.session_state[count_key] > 1:
+        st.session_state[count_key] -= 1
 
 
 def render_leaf_input(qid, field_dict, widget_key, value, parent_num=None):
@@ -1894,19 +1905,31 @@ def render_leaf_input(qid, field_dict, widget_key, value, parent_num=None):
         display_cols = st.columns(st.session_state[count_key])
         for index in range(st.session_state[count_key]):
             label = f"{widget_key}_{index}"
-            highlight_invalid_field("string", label)
+            highlight_invalid_field("string", label, field_dict["options"], parent_num)
             with display_cols[index]:
                 initial_val = value[index] if index < len(value) else ""
                 result.append(st.text_input(label=label, value="" if pd.isna(initial_val) else str(initial_val),
                                             key=f"field_{index}_{widget_key}", label_visibility="collapsed")
                 )
 
-        st.form_submit_button(
-            "+",
-            key=f"add_list_item_{count_key}",
-            on_click=add_list_item,
-            args=(count_key,),
-        )
+        l_list, r_list = st.columns(2)
+        with l_list:
+            st.form_submit_button(
+                "＋",
+                key=f"add_list_item_{count_key}",
+                on_click=add_list_item,
+                args=(count_key,),
+                width="stretch"
+            )
+        with r_list:
+            st.form_submit_button(
+                "－",
+                key=f"delete_list_item_{count_key}",
+                on_click=delete_list_item,
+                args=(count_key,),
+                width="stretch",
+                disabled=st.session_state[count_key] == 1
+            )
         return result
 
     if parent_num is not None:
@@ -1917,13 +1940,16 @@ def render_leaf_input(qid, field_dict, widget_key, value, parent_num=None):
         label = widget_key
         state_key = f"field_{widget_key}"
 
-    highlight_invalid_field(field_type, label)
+    highlight_invalid_field(field_type, label, field_dict["options"], parent_num)
 
     if field_type == "string":
         return st.text_input(label=label, value="" if pd.isna(value) else str(value), key=state_key, label_visibility="collapsed")
 
     if field_type == "dropdown":
         options = list(field_dict["options"])
+        if len(options) <= 10 and parent_num is None:
+            return st.segmented_control(label=label, options=options, default=value if value in options else None, 
+                                        key=state_key, label_visibility="collapsed")
         index = options.index(value) if value is not None and value in options else None
         return st.selectbox(label=label, options=options, index=index, key=state_key, label_visibility="collapsed")
 
@@ -1984,7 +2010,7 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                     # if parent field is a list itself duplicate generation of children fields
                     if nested_value.get("type", "") == "list":
                         with content:                            
-                            child_fields = {key:key.removeprefix(widget_key + ".") for key in flattened_fields if key.startswith(widget_key + ".")}
+                            child_fields = {k:k.removeprefix(widget_key + ".") for k in flattened_fields if k.startswith(widget_key + ".")}
                             count_key = f"parent_list_{qid}_{widget_key}"
 
                             if count_key not in st.session_state:
@@ -1992,40 +2018,62 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                                 child_val = value
                                 for p in parts:
                                     child_val = child_val[p]
-                                st.session_state[count_key] = max(1, len(child_val))
+                                st.session_state[count_key] = max(1, len(child_val) if nested_value["length"] > 1 else 1)
 
-                            child_field_cols = st.columns(len(child_fields) + 1)
-                            for i, (field_name, display_name) in enumerate(child_fields.items()):
-                                with child_field_cols[i+1]:
-                                    st.write(
-                                        f'{html.escape(display_name)} '
-                                        f'<span title="{html.escape(flattened_fields[field_name]["description"], quote=True)}" '
-                                        f'style="cursor: help;"> ⓘ</span>',
-                                        unsafe_allow_html=True,
-                                    )
+                            st.write(f"**{key.replace("_", " ")}**")
+                            st.caption(nested_value["description"])
 
-                            for row_num in range(st.session_state[count_key]):
-                                row_cols = st.columns(len(child_fields) + 1)
-                                with row_cols[0]:
-                                    st.write(f"**{key.replace("_", " ")} {row_num+1}**")
+                            _, content2 = st.columns([depth if depth==1 else depth-1, 12])
+
+                            with content2:
+                                child_field_cols = st.columns(len(child_fields))
                                 for i, (field_name, display_name) in enumerate(child_fields.items()):
-                                    with row_cols[i+1]:
-                                        field_dict = flattened_fields[field_name]
-                                        actual_field_reqs.setdefault(field_name, field_dict["required"])
+                                    with child_field_cols[i]:
+                                        st.write(
+                                            f'{html.escape(display_name + (" *" if flattened_fields[field_name]["required"] else ""))} '
+                                            f'<span title="{html.escape(flattened_fields[field_name]["description"], quote=True)}" '
+                                            f'style="cursor: help;"> ⓘ</span>',
+                                            unsafe_allow_html=True,
+                                        )
 
-                                        parts = display_name.split(".")
-                                        temp_val = value
-                                        for p in parts:
-                                            temp_val = temp_val[p]
-                                        new_value = render_leaf_input(qid, field_dict, field_name, temp_val, row_num)
-                                        updated_values.setdefault(field_name, []).append(new_value)
+                                for row_num in range(st.session_state[count_key]):
+                                    row_cols = st.columns(len(child_fields))
+                                    for i, (field_name, display_name) in enumerate(child_fields.items()):
+                                        with row_cols[i]:
+                                            field_dict = flattened_fields[field_name]
+                                            actual_field_reqs.setdefault(field_name, field_dict["required"])
 
-                            st.form_submit_button(
-                                "+",
-                                key=f"add_parent_row_{qid}_{widget_key}",
-                                on_click=add_list_item,
-                                args=(count_key,)
-                            )
+                                            parts = display_name.split(".")
+                                            temp_val = value
+                                            for p in parts:
+                                                temp_val = temp_val[p]
+
+                                            new_value = render_leaf_input(qid, field_dict, field_name, temp_val, 
+                                                                          row_num if nested_value["length"] > 1 else None)
+                                            if nested_value["length"] > 1:
+                                                updated_values.setdefault(field_name, []).append(new_value)
+                                            else:
+                                                updated_values[field_name] = new_value
+
+                                if nested_value["length"] > 1:
+                                    l_list, r_list = st.columns(2)
+                                    with l_list:
+                                        st.form_submit_button(
+                                            "＋",
+                                            key=f"add_parent_row_{qid}_{widget_key}",
+                                            on_click=add_list_item,
+                                            args=(count_key,),
+                                            width="stretch"
+                                        )
+                                    with r_list:
+                                        st.form_submit_button(
+                                            "－",
+                                            key=f"delete_parent_row_{qid}_{widget_key}",
+                                            on_click=delete_list_item,
+                                            args=(count_key,),
+                                            width="stretch",
+                                            disabled=st.session_state[count_key] == 1
+                                        )
                     else:
                         with content:
                             if depth == 0:
@@ -2132,7 +2180,7 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                 st.rerun()
             else:
                 message_area.success("Findability Metadata Saved.")
-                time.sleep(10)
+                time.sleep(5)
                 message_area.empty()
 
 
@@ -2510,7 +2558,7 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
             for field, val in tier1_dict_test.items():
                 # only do check on visible and required fields
                 if flattened_fields[field]["required"] and flattened_fields[field]["visible"]:
-                    if val is None or val == "" or (isinstance(val, list) and (val[0] is None or val[0] == "")):
+                    if val is None or val == "" or (isinstance(val, list) and not any(x is not None and x != "" for x in val)):
                         other_metadata_disabled = True
                         break
 

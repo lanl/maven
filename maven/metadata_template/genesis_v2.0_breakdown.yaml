@@ -846,6 +846,8 @@ discoverability:
         person:
           description: The contact person.
           visible: true
+          type: list
+          length: 1
           value:
             given_name:
               description: Enter the person's first (given) name.
@@ -2198,6 +2200,8 @@ reusability:
             person:
               description: The maintainer.
               visible: true
+              type: list
+              length: 1
               value:
                 given_name:
                   description: Enter the person's first (given) name.
