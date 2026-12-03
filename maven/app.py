@@ -69,6 +69,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle
 import html
+import time
 import subprocess
 import shlex
 import getpass
@@ -481,14 +482,14 @@ def flattened_tier1_fields(yaml_dict: dict, parent_lists = False):
             result[path] = field
             return
         if children and parent_lists and "type" in field.keys():
-            result[path] = {"length": field["length"]}
+            result.append(path)
             return
 
         for key, child in children.items():
             child_path = f"{path}.{key}"
             walk(child, child_path, result, parent_lists)
 
-    result = {}
+    result = [] if parent_lists else {}
     for key, field_data in yaml_dict.items():
         walk(field_data, key, result, parent_lists)
     return result
@@ -498,19 +499,13 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
     # first fill default values for any dataset
     for field_name, flattened_dict in flattened_fields.items():
         leaf_value = flattened_dict["value"]
-        # identify which leaf nodes are lists and make them the max length
+        # identify which leaf nodes are lists and clean them up
         if flattened_dict["type"] == "list":
-            max_length = flattened_dict["length"]
             if tier1_dict[field_name] in ("", None):
-                if flattened_dict["mapping"] is None:
-                    leaf_value.extend([None] * max(0, max_length - len(leaf_value)))
-                tier1_dict[field_name] = leaf_value
+                tier1_dict[field_name] = []
             elif isinstance(tier1_dict[field_name], list):
-                if len(tier1_dict[field_name]) < max_length:
-                    padded_list = tier1_dict[field_name] + [None] * max(0, max_length - len(tier1_dict[field_name]))
-                    tier1_dict[field_name] = padded_list
-                elif len(tier1_dict[field_name]) > max_length:
-                    tier1_dict[field_name] = tier1_dict[field_name][:max_length]
+                cleaned_vals = [x for x in tier1_dict[field_name] if x not in (None, "")]
+                tier1_dict[field_name] = cleaned_vals
             else:
                 st.error(f"{field_name} value in AI model output must be empty string or list. Try again.")
                 st.stop()
@@ -560,9 +555,9 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
     # now identify which parent fields are lists and make all their children lists too
     list_parents = flattened_tier1_fields(datacard_dict, True)
     for key, value in tier1_dict.items():
-        for parent_name, parent_dict in list_parents.items():
+        for parent_name in list_parents:
             if parent_name in key:
-                tier1_dict[key] = [value] + [None] * (parent_dict["length"] - 1)
+                tier1_dict[key] = [value]
                 break
     return tier1_dict
 
@@ -800,7 +795,7 @@ def generate_tier1_datacard(qid: int, output_file: str, hpc_name = None, hpc_cam
 
     # reformat leaf nodes that are in parent list
     datacard_dict, _, _ = get_tier1_fields()
-    list_parents = flattened_tier1_fields(datacard_dict, True).keys()
+    list_parents = flattened_tier1_fields(datacard_dict, True)
     for original_key in list(flattened_fields_dict.keys()):
         for parent_name in list_parents:
             if parent_name in original_key:
@@ -1881,27 +1876,43 @@ def highlight_invalid_field(field_type, label):
         unsafe_allow_html=True,
     )
 
-def render_leaf_input(field_dict, widget_key, value, parent_num=None):
+
+def add_list_item(count_key):
+    st.session_state[count_key] += 1
+
+
+def render_leaf_input(qid, field_dict, widget_key, value, parent_num=None):
     field_type = field_dict["type"]
 
     # A leaf list renders one text input for each item.
     if field_type == "list":
+        count_key = f"list_count_{widget_key}_{qid}"
+        if count_key not in st.session_state:
+            st.session_state[count_key] = max(1, len(value))
+
         result = []
-        display_cols = st.columns(len(value))
-        for index, item in enumerate(value):
+        display_cols = st.columns(st.session_state[count_key])
+        for index in range(st.session_state[count_key]):
             label = f"{widget_key}_{index}"
             highlight_invalid_field("string", label)
             with display_cols[index]:
-                result.append(st.text_input(label=label, value="" if pd.isna(item) else str(item),
-                                        key=f"field{index}_{widget_key}", label_visibility="collapsed")
-            )
+                initial_val = value[index] if index < len(value) else ""
+                result.append(st.text_input(label=label, value="" if pd.isna(initial_val) else str(initial_val),
+                                            key=f"field_{index}_{widget_key}", label_visibility="collapsed")
+                )
 
+        st.form_submit_button(
+            "+",
+            key=f"add_list_item_{count_key}",
+            on_click=add_list_item,
+            args=(count_key,),
+        )
         return result
 
     if parent_num is not None:
-        value = value[parent_num]
+        value = value[parent_num] if parent_num < len(value) else None
         label = f"{widget_key}_{parent_num}"
-        state_key = f"field{parent_num}_{widget_key}"
+        state_key = f"field_{parent_num}_{widget_key}"
     else:
         label = widget_key
         state_key = f"field_{widget_key}"
@@ -1971,41 +1982,52 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
 
                 if isinstance(value, dict):
                     # if parent field is a list itself duplicate generation of children fields
-                    # only do so if length of parent field is more than 1. if not, then generate that normally
-                    # allows us to edit if parent fields if should/should not be lists despite definition
-                    if nested_value.get("type", "") == "list" and nested_value.get("length", "") != "" and nested_value["length"] > 1:
+                    if nested_value.get("type", "") == "list":
                         with content:                            
-                            child_fields = [key for key in flattened_fields if key.startswith(widget_key)]
-                            child_field_cols = st.columns(len(child_fields) + 1)
-                            child_field_names = []
-                            for i in range(len(child_fields)):
-                                with child_field_cols[i+1]:
-                                    display_name = str(child_fields[i]).removeprefix(widget_key+".")
-                                    st.write(display_name)
-                                    st.caption(flattened_fields[child_fields[i]]["description"])
-                                    child_field_names.append(display_name)
+                            child_fields = {key:key.removeprefix(widget_key + ".") for key in flattened_fields if key.startswith(widget_key + ".")}
+                            count_key = f"parent_list_{qid}_{widget_key}"
 
-                            for row_num in range(nested_value["length"]):
+                            if count_key not in st.session_state:
+                                parts = next(iter(child_fields.values())).split(".")
+                                child_val = value
+                                for p in parts:
+                                    child_val = child_val[p]
+                                st.session_state[count_key] = max(1, len(child_val))
+
+                            child_field_cols = st.columns(len(child_fields) + 1)
+                            for i, (field_name, display_name) in enumerate(child_fields.items()):
+                                with child_field_cols[i+1]:
+                                    st.write(
+                                        f'{html.escape(display_name)} '
+                                        f'<span title="{html.escape(flattened_fields[field_name]["description"], quote=True)}" '
+                                        f'style="cursor: help;"> ⓘ</span>',
+                                        unsafe_allow_html=True,
+                                    )
+                                    # st.write(display_name)
+                                    # st.caption(flattened_fields[field_name]["description"])
+
+                            for row_num in range(st.session_state[count_key]):
                                 row_cols = st.columns(len(child_fields) + 1)
                                 with row_cols[0]:
                                     st.write(f"**{key.replace("_", " ")} {row_num+1}**")
-                                for i in range(len(child_fields)):
+                                for i, (field_name, display_name) in enumerate(child_fields.items()):
                                     with row_cols[i+1]:
-                                        field_name = child_fields[i]
                                         field_dict = flattened_fields[field_name]
-                                        is_required = field_dict["required"]
-                                        actual_field_reqs.setdefault(field_name, is_required)
+                                        actual_field_reqs.setdefault(field_name, field_dict["required"])
 
-                                        parts = child_field_names[i].split(".")
+                                        parts = display_name.split(".")
                                         temp_val = value
                                         for p in parts:
                                             temp_val = temp_val[p]
-                                        new_value = render_leaf_input(field_dict, field_name, temp_val, row_num)
-                                        if field_dict["type"] != "list":
-                                            updated_values.setdefault(field_name, []).append(new_value)
-                                        else:
-                                            updated_values[field_name] = new_value
+                                        new_value = render_leaf_input(qid, field_dict, field_name, temp_val, row_num)
+                                        updated_values.setdefault(field_name, []).append(new_value)
 
+                            st.form_submit_button(
+                                "+",
+                                key=f"add_parent_row_{qid}_{widget_key}",
+                                on_click=add_list_item,
+                                args=(count_key,)
+                            )
                     else:
                         with content:
                             if depth == 0:
@@ -2027,20 +2049,42 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                             st.write(key.replace("_", " ") + (" *" if is_required else ""))
                             st.caption(field_dict["description"])
 
-                            new_value = render_leaf_input(field_dict, widget_key, value)
+                            new_value = render_leaf_input(qid, field_dict, widget_key, value)
                             updated_values[widget_key] = new_value
 
         render_yaml_portion(actual_yaml_struct)
 
-        save_col, next_col = st.columns(2)
-        with save_col:
-            submitted = st.form_submit_button("Save Metadata", key=f"save_tier1_{qid}", width="stretch")
-        with next_col:
-            next_clicked = st.form_submit_button("Continue to Usability/AI-Ready Metadata ➡", key=f"next_tier2_{qid}", 
-                                                    width="stretch", type="primary")
+        st.markdown(
+            """
+            <style>
+            .st-key-tier1-save-bar {
+                position: fixed;
+                bottom: 1rem;
+                right: 1rem;
+                width: min(700px, calc(100vw - 2rem));
+                z-index: 999;
+                background-color: white;
+                padding: 0.75rem;
+                border: 1px solid rgba(128, 128, 128, 0.3);
+                border-radius: 0.5rem;
+                box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15);
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
 
-    if st.session_state.invalid_fields:
-        st.error("Please complete all missing required fields above")
+        with st.container(key="tier1-save-bar"):
+            message_area = st.empty()
+            if st.session_state.invalid_fields:
+                st.error("Please complete all missing required fields above")
+
+            save_col, next_col = st.columns(2)
+            with save_col:
+                submitted = st.form_submit_button("Save Metadata", key=f"save_tier1_{qid}", width="stretch")
+            with next_col:
+                next_clicked = st.form_submit_button("Continue to Usability/AI-Ready Metadata ➡", key=f"next_tier2_{qid}", 
+                                                        width="stretch", type="primary")
 
     if submitted or next_clicked:
         invalid_fields = []
@@ -2089,7 +2133,25 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                 st.session_state.staging_to_campaign_moved = False
                 st.rerun()
             else:
-                st.success("Findability Metadata Saved.")
+                message_area.success("Findability Metadata Saved.")
+                time.sleep(10)
+                message_area.empty()
+
+
+@st.fragment(run_every=0.5)
+def start_tier1_generation(qid):
+    ready_key = f"tier1_generation_ready_{qid}"
+    start_key = f"tier1_loading_started_{qid}"
+
+    if start_key not in st.session_state:
+        st.session_state[start_key] = time.monotonic()
+
+    # Give the loading screen time to render before starting the slow work.
+    if time.monotonic() - st.session_state[start_key] >= 0.5:
+        st.session_state[ready_key] = True
+        del st.session_state[start_key]
+        st.rerun()  # Full app rerun
+
 
 # -----------------------------
 # App start
@@ -2431,13 +2493,13 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
         all_data = get_datasheet(qid)
         if any(not section_complete(idx, all_data)[0] for idx in SECTION_BY_IDX):
             is_metadata_btn_disabled = True
-        else:
-            qid = int(st.session_state.active_qid)
-            if not get_tier1_table(qid, check_exists=True):
-                is_metadata_btn_disabled = True
+        # else:
+        #     qid = int(st.session_state.active_qid)
+        #     if not get_tier1_table(qid, check_exists=True):
+        #         is_metadata_btn_disabled = True
 
     other_metadata_disabled = False
-    if st.session_state.active_qid is None or is_metadata_btn_disabled:
+    if st.session_state.active_qid is None or is_metadata_btn_disabled or not get_tier1_table(st.session_state.active_qid, check_exists=True):
         other_metadata_disabled = True
     else:
         tier1_dict_test = get_tier1_table(qid)
@@ -2872,7 +2934,6 @@ elif st.session_state.screen == "tier1":
     datasheet_df = get_datasheet(qid, df_return=True)
 
     st.title("Findability Metadata")
-    st.subheader("Click the Save button at the bottom of the screen to apply any changes")
 
     needs_tier1 = not tier1_dict
     # this is field in v1.2 card. if present must migrate to v2.0 (current) card
@@ -2888,6 +2949,14 @@ elif st.session_state.screen == "tier1":
         st.rerun()
 
     if needs_tier1 or needs_tier1_migration:
+        ready_key = f"tier1_generation_ready_{qid}"
+
+        if not st.session_state.get(ready_key, False):
+            start_tier1_generation(qid)
+            st.stop()
+
+        # Consume the flag before starting generation.
+        del st.session_state[ready_key]
         tier1_dict_new = generate_tier1_yaml(datasheet_df, datacard_dict, reference_guide, flattened_fields,
                                              old_tier1_dict=tier1_dict if needs_tier1_migration else None,
                                              incomplete_message=" update" if needs_tier1_migration else " generation")
@@ -2906,6 +2975,9 @@ elif st.session_state.screen == "tier1":
         store.close()
         st.rerun()
 
+    # st.subheader("Click the Save or Continue button at the bottom of the screen to apply any changes")
+    st.write("#### Review model-generated answers for correctness. Required fields are marked with an asterisk (*).")
+    st.write("#### If you make changes, click the *Save* button to apply them. Click *Continue* to move to the next screen.")
     render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields)
 
 
