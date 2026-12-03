@@ -58,16 +58,8 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import os
 import streamlit as st
-# import pypdf
-# import docx
-# from pptx import Presentation
 import pandas as pd
 import shutil
-# from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
-# from reportlab.lib.styles import getSampleStyleSheet
-# from reportlab.lib.pagesizes import letter
-# from reportlab.lib.styles import ParagraphStyle
-# import html
 import subprocess
 import shlex
 import getpass
@@ -76,7 +68,6 @@ import re
 import tempfile
 from openai import OpenAI
 import httpx
-# from linkml_runtime import SchemaView
 from datetime import UTC, datetime
 import requests
 import urllib3
@@ -85,8 +76,6 @@ from textwrap import dedent
 
 from dsi.dsi import DSI
 from dsi.sync import Sync
-
-# from maven.core.autofill import AGENT_META_COLUMNS
 
 from maven.core import autofill, config, database, datasheet, file_parsers, tier1_extraction
 from ursa.agents.chat_agent import ChatAgent
@@ -97,17 +86,24 @@ except ImportError:
     raise ImportError("Ensure you have ursa-ai>=0.15.8 downloaded from pypi")
 from langchain.chat_models import init_chat_model
 
-curr_dir = Path(__file__).parent
-files_dir = curr_dir / "metadata_template"
-
-# GENESIS v1.2 datacard files
-GENESIS_DATACARD_BREAKDOWN_V2 = files_dir / "genesis_v2.0_breakdown.yaml"
-GENESIS_DATACARD_REFERENCE_V2 = files_dir / "genesis_v2.0_reference_guide.md"
-GENESIS_DATACARD_SCHEMA_V2 = files_dir / "genesis_v2.0.yaml"
-# Legacy v1.2 references (archived)
-GENESIS_MISSION_DATA_CARD_BREAKDOWN = files_dir / "genesis_v1.2_old" / "genesis_dc_v1.2_breakdown.yaml"
-GENESIS_MISSION_DATA_CARD_MD = files_dir / "genesis_v1.2_old" / "genesis_dc_v1.2_MD.md"
-GENESIS_MISSION_DATA_CARD_REFERENCE = files_dir / "genesis_v1.2_old" / "genesis_dc_v1.2_reference_guide.md"
+from maven.core.config import (
+    API_KEYS_FILE,
+    DATACARD_SUFFIX,
+    DATASHEET_SUFFIX,
+    DATASHEET_TABLE,
+    FILE_POINTERS_TABLE,
+    IS_REMOTE,
+    OLD_TIER1_MARKDOWN_TABLE,
+    PROJECTS_TABLE,
+    REMOTE_MOVE_SCRIPT,
+    REMOTE_REGISTER_ENDPOINT_SCRIPT,
+    ROSY_BASE_URL,
+    TIER1_DB_SUFFIX,
+    TIER1_YAML_TABLE,
+    TIER2_DB_SUFFIX,
+    TIER_2_FILES_TABLE,
+    TIER_2_TABLE,
+)
 
 # Genesis datasheet - loaded from core module for consistency with CLI/MCP
 SECTIONS = datasheet.get_sections()
@@ -117,46 +113,14 @@ FOLLOWUP_SECTION_IDX = -2
 
 SECTION_BY_IDX = {s["section_idx"]: s for s in SECTIONS}
 ALL_SECTION_IDXS = [s["section_idx"] for s in SECTIONS]
-ALL_QUESTIONS = [q for s in SECTIONS for q in s["questions"]]
-
-
-MASTER_DB_PATH = "maven.db"
-PROJECTS_TABLE = "projects"
-
-DATASHEET_TABLE = "datasheet"
-FILE_POINTERS_TABLE = "metadata_file_paths"
-TIER1_YAML_TABLE = "datacard_yaml"
-TIER1_MARKDOWN_TABLE = "datacard_markdown"
-
-DATASHEET_SUFFIX = "_datasheet.pdf"
-DATACARD_SUFFIX = "_genesis_datacard_v1.2.md"
-
-TIER_2_TABLE = "data_and_hpc_info"
-TIER_2_FILES_TABLE = "tier2_files"
-
-CONFIG_DIR = Path.home() / ".maven_config"
-CONFIG_FILE = CONFIG_DIR / "files_location.txt"
-API_KEYS_FILE = CONFIG_DIR / "ai_api_keys.txt"
-
-MAVEN_FOLDER = "maven_files"
-
-remote_script = curr_dir / "remote_move.py"
-REMOTE_MOVE_SCRIPT = remote_script.read_text(encoding="utf-8")
-
-remote_endpoint_script = curr_dir / "remote_register_endpoint.py"
-REMOTE_REGISTER_ENDPOINT_SCRIPT = remote_endpoint_script.read_text(encoding="utf-8")
-
-is_remote = any(os.environ.get(x) for x in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"])
-
-TEMP = 0.2
 
 
 def parse_uploaded_context_files(uploaded_files) -> str:
     combined = []
 
     for uploaded_file in uploaded_files:
-        suffix = Path(uploaded_file["name"] if is_remote else uploaded_file.name).suffix.lower()
-        context_file = uploaded_file["path"] if is_remote else uploaded_file
+        suffix = Path(uploaded_file["name"] if IS_REMOTE else uploaded_file.name).suffix.lower()
+        context_file = uploaded_file["path"] if IS_REMOTE else uploaded_file
 
         try:
             if suffix == ".pdf":
@@ -172,10 +136,10 @@ def parse_uploaded_context_files(uploaded_files) -> str:
 
             if text.strip():
                 combined.append(
-                    f'\n\n--- Uploaded file: {uploaded_file["name"] if is_remote else uploaded_file.name} ---\n\n{text}')
+                    f'\n\n--- Uploaded file: {uploaded_file["name"] if IS_REMOTE else uploaded_file.name} ---\n\n{text}')
 
         except Exception as e:
-            st.warning(f'Could not parse {uploaded_file["name"] if is_remote else uploaded_file.name}: {e}')
+            st.warning(f'Could not parse {uploaded_file["name"] if IS_REMOTE else uploaded_file.name}: {e}')
 
     return "\n".join(combined).strip()
 
@@ -184,8 +148,8 @@ def parse_uploaded_t2_files(uploaded_files) -> dict:
     combined = {}
 
     for uploaded_file in uploaded_files:
-        t2_file = uploaded_file["path"] if is_remote else uploaded_file
-        t2_file_name = uploaded_file["name"] if is_remote else uploaded_file.name
+        t2_file = uploaded_file["path"] if IS_REMOTE else uploaded_file
+        t2_file_name = uploaded_file["name"] if IS_REMOTE else uploaded_file.name
         suffix = Path(t2_file_name).suffix.lower()
 
         try:
@@ -237,7 +201,7 @@ def generate_tier1_datacard(qid: int, output_file: str, data_pointer = None):
             for key, value in front_matter.items()
         )
 
-    markdown_string = str(tier1_tbls[TIER1_MARKDOWN_TABLE].iloc[0, 0]).strip()
+    markdown_string = str(tier1_tbls[OLD_TIER1_MARKDOWN_TABLE].iloc[0, 0]).strip()
     file_content = (
         "---\n"
         f"{yaml_content}\n"
@@ -296,7 +260,7 @@ def section_complete(section_idx: int, row: Dict[str, Any]) -> Tuple[bool, List[
         )
 
         if not has_context_file and not has_all_manual_context:
-            if is_remote:
+            if IS_REMOTE:
                 missing.append("Either input a valid file in Question 7 or complete all of Questions 8, 9, and 10.")
             else:
                 missing.append("Either upload a file in Question 7 or complete all of Questions 8, 9, and 10.")
@@ -445,13 +409,13 @@ def apply_section_updates(section_idx: int, qid_token: str) -> Dict[str, Any]:
             # Store file metadata (names, types, sizes) as JSON
             if uploaded_files:
                 file_metadata = [
-                    {"name": f["name"], "size": f["size"]} if is_remote else {"name": f.name, "size": f.size}
+                    {"name": f["name"], "size": f["size"]} if IS_REMOTE else {"name": f.name, "size": f.size}
                     for f in uploaded_files
                 ]
                 updates[col] = json.dumps(file_metadata)
 
                 uploader_key = f"{col}_uploader__{qid_token}"
-                if is_remote:
+                if IS_REMOTE:
                     parsed_text = parse_uploaded_context_files(uploaded_files)
                 else:
                     parsed_text = st.session_state.get(uploader_key, "")
@@ -510,8 +474,8 @@ def apply_section_updates(section_idx: int, qid_token: str) -> Dict[str, Any]:
 
                     # if changed, check that new short title is not same as current ones
                     df = store.query(f"SELECT tier1_db_path FROM {PROJECTS_TABLE} WHERE project_id != {project_id}", True)
-                    curr_proj_list = df["tier1_db_path"].str.removesuffix("_tier1.db").tolist()
-                    if new_tier1_name.removesuffix("_tier1.db") in curr_proj_list:
+                    curr_proj_list = df["tier1_db_path"].str.removesuffix(TIER1_DB_SUFFIX).tolist()
+                    if new_tier1_name.removesuffix(TIER1_DB_SUFFIX) in curr_proj_list:
                         st.error("Short Descriptive Title must be unique. A project with this title already exists locally.")
                         st.stop()
 
@@ -570,14 +534,14 @@ def render_section(section_idx: int, row: Dict[str, Any], qid_token: str) -> Non
             if q.get("intro"):
                 st.space()
                 for i in q["intro"]:
-                    if is_remote:
+                    if IS_REMOTE:
                         i = i.replace("Upload", "Input absolute path to")
                     st.markdown(f'<h5 style="color: #ff0000;">{i}</h5>', unsafe_allow_html=True)
 
             widget_key = f"{col}_widget__{qid_token}"
             key = f"{col}_uploader__{qid_token}"
 
-            if is_remote:
+            if IS_REMOTE:
                 st.write("Enter absolute path to context files -- 1 per line")
                 st.caption("NOTE: DO NOT enclose file name in quotes if it has spaces. Example: /home/user/context file.pdf")
             else:
@@ -588,7 +552,7 @@ def render_section(section_idx: int, row: Dict[str, Any], qid_token: str) -> Non
                 st.info("Previously uploaded file(s): " + ", ".join(f.get("name", "unknown") for f in existing_files))
 
             files_list_key = f"{col}_files_list__{qid_token}"
-            if is_remote:
+            if IS_REMOTE:
                 uploaded_files = st.text_area(label, key=widget_key, height=100, label_visibility="collapsed")
 
                 uploaded_files = [{"path": p, "name": p.name, "size": p.stat().st_size} for line in uploaded_files.splitlines() 
@@ -665,7 +629,7 @@ def render_section(section_idx: int, row: Dict[str, Any], qid_token: str) -> Non
             value = row.get(col, "") or ""
             if col == "short_project_title" and qid_token != "draft":
                 project_id = int(qid_token[3:]) # qid3 or qid33
-                value = database.get_tier1_db_path(project_id, True).removesuffix("_tier1.db")
+                value = database.get_tier1_db_path(project_id, True).removesuffix(TIER1_DB_SUFFIX)
             st.text_area(label, value=value,
                          key=key, height=height, label_visibility="collapsed")
 
@@ -846,7 +810,7 @@ def rebuild_yaml_structure(flattened_keys_dict):
 
 
 def validate_rosy(rosy_id:str, rosy_z_num:int, verify_ssl=False):
-    base_url = "https://rassti.lanl.gov"
+    base_url = ROSY_BASE_URL
     try:
         response = requests.get(base_url, verify=verify_ssl, timeout=10)
         response.raise_for_status()
@@ -916,7 +880,7 @@ def update_short_project_title_dialog(qid: int, short_proj_name: str, hpc_campai
     st.subheader(f"The project '{short_proj_name}' already exists in '{hpc_campaign}'")
     st.write("Update the Short Descriptive Title by adding a suffix such as '_1' or entering a new short name.")
 
-    curr_short_name = database.get_tier1_db_path(qid, True).removesuffix("_tier1.db")
+    curr_short_name = database.get_tier1_db_path(qid, True).removesuffix(TIER1_DB_SUFFIX)
     short_title_input = st.text_input("Short Project Title", value=curr_short_name)
 
     if st.button("Save", type="primary", width="stretch"):
@@ -938,8 +902,8 @@ def update_short_project_title_dialog(qid: int, short_proj_name: str, hpc_campai
 
         # check that new short title is not same as current local ones
         df = store.query(f"SELECT tier1_db_path FROM {PROJECTS_TABLE} WHERE project_id != {qid}", True)
-        curr_proj_list = df["tier1_db_path"].str.removesuffix("_tier1.db").tolist()
-        if new_tier1_name.removesuffix("_tier1.db") in curr_proj_list:
+        curr_proj_list = df["tier1_db_path"].str.removesuffix(TIER1_DB_SUFFIX).tolist()
+        if new_tier1_name.removesuffix(TIER1_DB_SUFFIX) in curr_proj_list:
             st.error("Short Descriptive Title must be unique locally too. Please enter another title.")
             st.stop()
 
@@ -1310,7 +1274,7 @@ def render_tier1_yaml_form(qid, curr_tables, tier1_cards):
                 store.close()
 
             if next_clicked:
-                if TIER1_MARKDOWN_TABLE not in curr_tables:
+                if OLD_TIER1_MARKDOWN_TABLE not in curr_tables:
                     with next_col:
                         with st.spinner("Populating Findability Metadata (Markdown Portion). May take a few minutes..."):
                             ai_model_error_msg = None
@@ -1967,11 +1931,11 @@ if st.session_state.screen == "datasheet":
                 updates0 = apply_section_updates(0, "draft")
                 st.session_state.draft_answers.update(updates0)
 
-                short_name = database.make_tier1_db_name(st.session_state.draft_answers.get("short_project_title", ""), True).removesuffix("_tier1.db")
+                short_name = database.make_tier1_db_name(st.session_state.draft_answers.get("short_project_title", ""), True).removesuffix(TIER1_DB_SUFFIX)
 
                 temp_store =database.get_db(database.get_master_db_name())
                 df = temp_store.query(f"SELECT tier1_db_path FROM {PROJECTS_TABLE}", True)
-                curr_proj_list = df["tier1_db_path"].str.removesuffix("_tier1.db").tolist()
+                curr_proj_list = df["tier1_db_path"].str.removesuffix(TIER1_DB_SUFFIX).tolist()
                 if short_name in curr_proj_list:
                     st.error("Short Descriptive Title must be unique. A project with this title already exists locally.")
                     st.stop()
@@ -2088,11 +2052,11 @@ if st.session_state.screen == "datasheet":
                     datasheet.generate_datasheet_pdf(datasheet_df, str(config.get_maven_dir() / full_name))
 
                     if not database.get_tier1_table(qid, check_exists=True): # run ai agent
-                        flattened_fields, tier1_cards, datacard_dict = database.get_tier1_fields()
+                        flattened_fields, tier1_cards, datacard_dict = tier1_extraction.load_tier1_templates()
                         with st.spinner("Populating Findability Metadata (YAML Portion). May take a few minutes..."):
                             ai_model_error_msg = None
                             try:
-                                all_tier1_dicts = tier1_extraction.run_tier1_yaml(CHAT_AGENT, datasheet_df, datacard_dict, tier1_cards, flattened_fields)
+                                all_tier1_dicts = tier1_extraction.run_tier1_yaml(CHAT_AGENT, datasheet_df, datasheet.get_all_questions_dict(), datacard_dict, tier1_cards, flattened_fields)
                             except Exception as e:
                                 ai_model_error_msg = str(e)
                         if ai_model_error_msg is not None:
@@ -2133,7 +2097,7 @@ elif st.session_state.screen == "tier1":
         st.stop()
 
     qid = int(st.session_state.active_qid)
-    flattened_fields, tier1_cards, datacard_dict = database.get_tier1_fields()
+    flattened_fields, tier1_cards, datacard_dict = tier1_extraction.load_tier1_templates()
     curr_tables = database.get_tier1_table(qid, update=True)
     datasheet_df = database.get_datasheet(qid, df_return=True)
 
@@ -2156,7 +2120,7 @@ elif st.session_state.screen == "tier1":
                 with st.spinner("Populating Findability Metadata (YAML Portion). May take a few minutes..."):
                     ai_model_error_msg = None
                     try:
-                        all_tier1_dicts = tier1_extraction.run_tier1_yaml(CHAT_AGENT, datasheet_df, datacard_dict, tier1_cards, flattened_fields)
+                        all_tier1_dicts = tier1_extraction.run_tier1_yaml(CHAT_AGENT, datasheet_df, datasheet.get_all_questions_dict(), datacard_dict, tier1_cards, flattened_fields)
                     except Exception as e:
                         ai_model_error_msg = str(e)
                 if ai_model_error_msg is not None:
@@ -2253,7 +2217,7 @@ elif st.session_state.screen == "tier1":
             with st.spinner("Populating Findability Metadata (YAML Portion). May take a few minutes..."):
                 ai_model_error_msg = None
                 try:
-                    all_tier1_dicts = tier1_extraction.run_tier1_yaml(CHAT_AGENT, datasheet_df, datacard_dict, tier1_cards, flattened_fields)
+                    all_tier1_dicts = tier1_extraction.run_tier1_yaml(CHAT_AGENT, datasheet_df, datasheet.get_all_questions_dict(), datacard_dict, tier1_cards, flattened_fields)
                 except Exception as e:
                     ai_model_error_msg = str(e)
             if ai_model_error_msg is not None:
@@ -2270,7 +2234,7 @@ elif st.session_state.screen == "tier1":
                 store.read(tier1_dict, "Collection", tier1_table_name)
             store.close()
             st.rerun()
-        if TIER1_MARKDOWN_TABLE not in curr_tables:
+        if OLD_TIER1_MARKDOWN_TABLE not in curr_tables:
             with st.spinner("Populating Findability Metadata (Markdown Portion). May take a few minutes..."):
                 ai_model_error_msg = None
                 try:
@@ -2294,11 +2258,11 @@ elif st.session_state.screen == "tier1":
 
         with st.form(f"tier1_metadata_form_{qid}"):
             st.write("#### Ensure the model-generated text in the second block follows the template shown in the first block.")
-            _, tier1_cards, _ = database.get_tier1_fields()
+            _, tier1_cards, _ = tier1_extraction.load_tier1_templates()
             st.code(tier1_cards["markdown_template"], wrap_lines=True, height = 700)
             updated_values = {}
             
-            tbl_data = curr_tables[TIER1_MARKDOWN_TABLE].iloc[0].to_dict()
+            tbl_data = curr_tables[OLD_TIER1_MARKDOWN_TABLE].iloc[0].to_dict()
 
             # dont show the dsi metadata column on the form
             dsi_key = next(iter(tbl_data))
@@ -2347,7 +2311,7 @@ elif st.session_state.screen == "tier1":
                 except Exception:
                     tier1_db = database.get_tier1_db_path(qid)
                     store = database.get_db(tier1_db)
-                    store.read(updated_values, "Collection", TIER1_MARKDOWN_TABLE)
+                    store.read(updated_values, "Collection", OLD_TIER1_MARKDOWN_TABLE)
                     store.close()
 
                 if next_clicked:
@@ -2381,7 +2345,7 @@ elif st.session_state.screen == "tier2":
             st.info("Previously uploaded file(s): " + ", ".join(prev_uploaded_t2_files))
 
     uploader_key = f"t2_files_uploader_{st.session_state.t2_uploader_version}"
-    if is_remote:
+    if IS_REMOTE:
         st.write("Enter absolute path to metadata file(s) -- 1 per line")
         st.caption("NOTE: DO NOT enclose file name in quotes if it has spaces. Example: /home/user/metadata file.csv")
         t2_uploaded_files = st.text_area("enter", key=uploader_key, height=100, label_visibility="collapsed")
@@ -2491,7 +2455,7 @@ elif st.session_state.screen == "hpc_move":
         tier2_store.close()
 
         updated_tier2_dict = {}
-        if is_remote and "lanl.gov" in socket.getfqdn().lower():
+        if IS_REMOTE and "lanl.gov" in socket.getfqdn().lower():
             updated_tier2_dict["local_data_path"] = "N/A"
             updated_tier2_dict["username"] = "N/A"
             updated_tier2_dict["hpc_system"] = "N/A"
@@ -2525,7 +2489,7 @@ elif st.session_state.screen == "hpc_move":
 
         l2, r2 = st.columns(2)
         with l2:
-            if is_remote and "lanl.gov" in socket.getfqdn().lower():
+            if IS_REMOTE and "lanl.gov" in socket.getfqdn().lower():
                 st.write("Staging Directory")
                 st.caption("Absolute path to directory where data is currently staged")
             else:
@@ -2535,7 +2499,7 @@ elif st.session_state.screen == "hpc_move":
                                 value=locations_tbl["hpc_staging_space"].iloc[0] if not locations_tbl.empty else "",
                                 label_visibility="collapsed")
         with r2:
-            if is_remote and "lanl.gov" in socket.getfqdn().lower():
+            if IS_REMOTE and "lanl.gov" in socket.getfqdn().lower():
                 st.write("Campaign Directory")
                 st.caption("Absolute path to Campaign directory where a project folder will be created for permanent storage")
             else:
@@ -2925,7 +2889,7 @@ elif st.session_state.screen == "hpc_move":
             if not st.session_state.local_to_staging_moved:
                 # if short_project_title is in campaign dir, force user to rename
                 short_proj_name = database.get_tier1_db_path(qid, True)
-                short_proj_name = short_proj_name.removesuffix("_tier1.db")
+                short_proj_name = short_proj_name.removesuffix(TIER1_DB_SUFFIX)
                 if st.session_state.change_short_proj_title:
                     update_short_project_title_dialog(qid, short_proj_name, hpc_campaign)
                     st.stop()
@@ -3001,7 +2965,7 @@ elif st.session_state.screen == "hpc_move":
             # create duplicate of current t2 db without "_tier2" so only short_project.db is name -- move this db, not actual t2
             t2_db_name = database.get_tier2_db_path(qid, True)
             t1_db_name = database.get_tier1_db_path(qid, True)
-            proj_name = t2_db_name.removesuffix("_tier2.db")
+            proj_name = t2_db_name.removesuffix(TIER2_DB_SUFFIX)
             temp_t2_db_name = proj_name + ".db"
             shutil.copy2(t2_db_name, temp_t2_db_name)
 

@@ -159,9 +159,6 @@ maven tier1 extract <project_id>
 
 # Get YAML output
 maven tier1 get <project_id> --format yaml
-
-# Get Markdown datacard
-maven tier1 get <project_id> --format markdown
 ```
 
 **HPC Operations:**

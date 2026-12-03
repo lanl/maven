@@ -4,7 +4,6 @@ Datasheet section definitions.
 Load Genesis datasheet structure from YAML with no UI dependencies.
 """
 
-from pathlib import Path
 from typing import Any
 import yaml
 import pandas as pd
@@ -14,6 +13,8 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle
 import html
 
+from maven.core.config import DATASHEET_SECTIONS_FILE
+
 
 def load_sections() -> list[dict[str, Any]]:
     """
@@ -22,11 +23,7 @@ def load_sections() -> list[dict[str, Any]]:
     Returns:
         List of section dictionaries with questions, types, options, etc.
     """
-    # Get metadata template directory
-    files_dir = Path(__file__).parent.parent / "metadata_template"
-    datasheet_file = files_dir / "datasheet_sections.yaml"
-
-    return yaml.safe_load(datasheet_file.read_text(encoding="utf-8"))
+    return yaml.safe_load(DATASHEET_SECTIONS_FILE.read_text(encoding="utf-8"))
 
 
 # Cached sections for import
@@ -43,6 +40,33 @@ def get_sections() -> list[dict[str, Any]]:
     if _SECTIONS_CACHE is None:
         _SECTIONS_CACHE = load_sections()
     return _SECTIONS_CACHE
+
+
+def get_all_questions_dict() -> dict[str, str]:
+    """
+    Build dictionary mapping question IDs to full question text.
+
+    Uses full_text field if available, falls back to label.
+    Excludes section 0 (Project Description).
+
+    Returns:
+        Dict mapping question ID to question text
+    """
+    sections = get_sections()
+    questions_dict = {}
+
+    for section in sections:
+        # Exclude section 0 per v2.0 requirements
+        if section["section_idx"] == 0:
+            continue
+
+        for question in section["questions"]:
+            q_id = question["id"]
+            # Prefer full_text, fallback to label, then to id
+            q_text = question.get("full_text", question.get("label", q_id))
+            questions_dict[q_id] = q_text
+
+    return questions_dict
 
 
 def generate_datasheet_pdf(df: pd.DataFrame, output_pdf: str):

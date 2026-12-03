@@ -309,55 +309,35 @@ def tier1_extract(project_id: int):
     click.echo("Extracting Tier 1 Genesis DC metadata...")
     result = tier1_extraction.extract_tier1_metadata(project_id)
 
-    # Save results to database tables (match app.py format)
+    # Save YAML result to database - yaml_output is a dict with flattened field keys
     tier1_db = database.get_tier1_db_path(project_id)
     store = database.get_db(tier1_db)
-
-    # Save YAML result - yaml_output is a dict with flattened field keys
-    store.read(result.yaml_output, "Collection", "datacard_yaml")
-
-    # Save Markdown result - wrap in dict for consistency
-    md_dict = {"markdown_output": result.markdown_output}
-    store.read(md_dict, "Collection", "datacard_markdown")
+    store.read(result.yaml_output, "Collection", config.TIER1_YAML_TABLE)
     store.close()
 
-    # Save results to files
-    maven_dir = config.get_maven_dir()
-    if maven_dir:
-        tier1_db_name = database.get_tier1_db_path(project_id, only_name=True)
-        base_name = tier1_db_name.replace("_tier1.db", "")
-
-        # Save YAML
-        yaml_path = maven_dir / f"{base_name}.yaml"
-        yaml_path.write_text(yaml.dump(result.yaml_output, default_flow_style=False), encoding="utf-8")
-
-        # Save Markdown
-        md_path = maven_dir / f"{base_name}_genesis_datacard_v1.2.md"
-        md_path.write_text(result.markdown_output, encoding="utf-8")
-
-        click.echo("✓ Tier 1 extraction complete")
-        click.echo(f"  YAML saved: {yaml_path}")
-        click.echo(f"  Markdown saved: {md_path}")
-        click.echo(f"  Database tables updated")
-    else:
-        click.echo("✗ Error: MAVEN directory not found", err=True)
+    # Save v2.0 datacard file
+    try:
+        datacard_path = tier1_extraction.get_datacard_path(project_id)
+    except ValueError as e:
+        click.echo(f"✗ Error: {e}", err=True)
         sys.exit(1)
+    datacard_path.write_text(yaml.dump(result.yaml_output, default_flow_style=False), encoding="utf-8")
+
+    click.echo("✓ Tier 1 extraction complete")
+    click.echo(f"  Datacard saved: {datacard_path}")
+    click.echo(f"  Database tables updated")
 
 
 @tier1.command('get')
 @click.argument('project_id', type=int)
-@click.option('--format', type=click.Choice(['yaml', 'markdown']), default='yaml', help='Output format')
+@click.option('--format', type=click.Choice(['yaml']), default='yaml', help='Output format (v2.0 datacard is YAML only)')
 def tier1_get(project_id: int, format: str):
-    """Get Tier 1 metadata."""
+    """Get Tier 1 v2.0 datacard (YAML)."""
     _check_configured()
 
     try:
-        content = tier1_extraction.get_tier1_metadata(project_id, format)
-
-        if format == 'yaml':
-            click.echo(yaml.dump(content, default_flow_style=False))
-        else:
-            click.echo(content)
+        content = tier1_extraction.get_tier1_metadata(project_id)
+        click.echo(yaml.dump(content, default_flow_style=False))
 
     except ValueError as e:
         click.echo(f"Error: {e}", err=True)

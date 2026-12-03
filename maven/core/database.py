@@ -5,42 +5,27 @@ All DSI database operations with no UI dependencies.
 """
 
 import os
-from pathlib import Path
 from typing import Any, Optional
 import pandas as pd
 import re
-import yaml
 from dsi.dsi import DSI
 
-from maven.core.config import get_maven_dir
+from maven.core.config import (
+    AGENT_META_COLUMNS,
+    DATACARD_SUFFIX,
+    DATASHEET_SUFFIX,
+    DATASHEET_TABLE,
+    DSI_SYNC_TABLES,
+    FILE_POINTERS_TABLE,
+    MASTER_DB_PATH,
+    PROJECTS_TABLE,
+    TIER1_DB_SUFFIX,
+    TIER2_DB_SUFFIX,
+    TIER_2_FILES_TABLE,
+    TIER_2_TABLE,
+    get_maven_dir,
+)
 from maven.core.models import ProjectInfo
-
-# Import AGENT_META_COLUMNS from autofill module
-# Lazy import to avoid circular dependency
-AGENT_META_COLUMNS = ["agent_meta", "user_clarifications"]
-
-curr_dir = Path(__file__).parent
-files_dir = curr_dir / "metadata_template"
-
-# Table names
-MASTER_DB_PATH = "maven.db"
-PROJECTS_TABLE = "projects"
-DATASHEET_TABLE = "datasheet"
-FILE_POINTERS_TABLE = "metadata_file_paths"
-TIER1_YAML_TABLE = "datacard_yaml"
-TIER1_MARKDOWN_TABLE = "datacard_markdown"
-TIER_2_TABLE = "data_and_hpc_info"
-TIER_2_FILES_TABLE = "tier2_files"
-DATASHEET_SUFFIX = "_datasheet.pdf"
-DATACARD_SUFFIX = "_genesis_datacard_v2.0.yaml"
-OLD_DATACARD_SUFFIX = "_genesis_datacard_v1.2.md"
-GENESIS_DATACARD_BREAKDOWN_V2 = files_dir / "genesis_v2.0_breakdown.yaml"
-GENESIS_DATACARD_REFERENCE_V2 = files_dir / "genesis_v2.0_reference_guide.md"
-GENESIS_DATACARD_SCHEMA_V2 = files_dir / "genesis_v2.0.yaml"
-# Legacy v1.2 references (archived)
-GENESIS_MISSION_DATA_CARD_BREAKDOWN = files_dir / "genesis_v1.2_old" / "genesis_dc_v1.2_breakdown.yaml"
-GENESIS_MISSION_DATA_CARD_MD = files_dir / "genesis_v1.2_old" / "genesis_dc_v1.2_MD.md"
-GENESIS_MISSION_DATA_CARD_REFERENCE = files_dir / "genesis_v1.2_old" / "genesis_dc_v1.2_reference_guide.md"
 
 
 def get_db(db_path: str) -> DSI:
@@ -74,22 +59,22 @@ def make_tier1_db_name(short_title: str, only_name: bool = False) -> str:
     """Generate Tier 1 database filename."""
     cleaned = short_title.strip().lower().replace(" ", "_").replace("/", "_")
     if only_name:
-        return f"{cleaned}_tier1.db"
+        return f"{cleaned}{TIER1_DB_SUFFIX}"
     maven_dir = get_maven_dir()
     if maven_dir is None:
         raise ValueError("MAVEN directory not configured")
-    return str(maven_dir / f"{cleaned}_tier1.db")
+    return str(maven_dir / f"{cleaned}{TIER1_DB_SUFFIX}")
 
 
 def make_tier2_db_name(short_title: str, only_name: bool = False) -> str:
     """Generate Tier 2 database filename."""
     cleaned = short_title.strip().lower().replace(" ", "_").replace("/", "_")
     if only_name:
-        return f"{cleaned}_tier2.db"
+        return f"{cleaned}{TIER2_DB_SUFFIX}"
     maven_dir = get_maven_dir()
     if maven_dir is None:
         raise ValueError("MAVEN directory not configured")
-    return str(maven_dir / f"{cleaned}_tier2.db")
+    return str(maven_dir / f"{cleaned}{TIER2_DB_SUFFIX}")
 
 
 def get_master_db_name() -> str:
@@ -176,23 +161,6 @@ def get_tier1_db_path(project_id: int, only_name: bool = False) -> str:
     if maven_dir is None:
         raise ValueError("MAVEN directory not configured")
     return str(maven_dir / df.iloc[0, 0])
-
-
-def get_tier1_fields():
-    tier1_cards = {}
-
-    datacard_dict = yaml.safe_load(GENESIS_MISSION_DATA_CARD_BREAKDOWN.read_text(encoding="utf-8"))
-
-    # creates a dict of all flattened fields whose value is if it is required or not (true/false)
-    flattened_fields = flattened_tier1_fields(datacard_dict)
-
-    # MD str
-    tier1_cards["markdown_template"] = GENESIS_MISSION_DATA_CARD_MD.read_text(encoding="utf-8")
-
-    # Reference guide str
-    tier1_cards["card_reference"] = GENESIS_MISSION_DATA_CARD_REFERENCE.read_text(encoding="utf-8")
-
-    return flattened_fields, tier1_cards, datacard_dict
 
 
 def flattened_tier1_fields(yaml_dict: dict):
@@ -314,7 +282,7 @@ def get_tier1_table(project_id: int, update: bool = False, check_exists: bool = 
     store = get_db(tier1_db)
 
     curr_tables = store.list(True)
-    curr_tables = [t for t in curr_tables if t not in [DATASHEET_TABLE, FILE_POINTERS_TABLE, "filesystem", "federated"]]
+    curr_tables = [t for t in curr_tables if t not in [DATASHEET_TABLE, FILE_POINTERS_TABLE, *DSI_SYNC_TABLES]]
 
     if check_exists:
         store.close()
@@ -407,7 +375,7 @@ def get_project_info(project_id: int) -> ProjectInfo:
     row = df.iloc[0]
     return ProjectInfo(
         project_id=int(row["project_id"]),
-        short_title=row["tier1_db_path"].replace("_tier1.db", ""),
+        short_title=row["tier1_db_path"].replace(TIER1_DB_SUFFIX, ""),
         long_title=row["project_name"],
         description="",  # Not stored in master DB
         created_at="",  # Not tracked currently

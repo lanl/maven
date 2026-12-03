@@ -17,9 +17,6 @@ from maven.core.database import get_datasheet, update_datasheet
 from maven.core.models import AutofillResult
 
 
-# Constants
-AGENT_META_COLUMNS = ["agent_meta", "user_clarifications"]
-
 THEME_TO_FIELDS: dict[str, list[str]] = {
     "purpose_and_use": ["s2.1", "s6.1", "s6.3", "s6.5"],
     "composition_and_structure": [

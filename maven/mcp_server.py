@@ -99,17 +99,11 @@ TOOLS = [
     ),
     Tool(
         name="maven_get_tier1_metadata",
-        description="Get existing Tier 1 metadata",
+        description="Get existing Tier 1 Genesis DC v2.0 datacard (YAML)",
         inputSchema={
             "type": "object",
             "properties": {
-                "project_id": {"type": "integer", "description": "Project ID"},
-                "format": {
-                    "type": "string",
-                    "enum": ["yaml", "markdown"],
-                    "description": "Output format",
-                    "default": "yaml"
-                }
+                "project_id": {"type": "integer", "description": "Project ID"}
             },
             "required": ["project_id"]
         }
@@ -326,14 +320,9 @@ async def _extract_tier1(args: dict[str, Any]) -> list[TextContent]:
 
 async def _get_tier1_metadata(args: dict[str, Any]) -> list[TextContent]:
     """Get Tier 1 metadata."""
-    format = args.get("format", "yaml")
-    content = tier1_extraction.get_tier1_metadata(args["project_id"], format)
-
-    if format == "yaml":
-        import yaml
-        text = yaml.dump(content, default_flow_style=False)
-    else:
-        text = content
+    import yaml
+    content = tier1_extraction.get_tier1_metadata(args["project_id"])
+    text = yaml.dump(content, default_flow_style=False)
 
     return [TextContent(type="text", text=text)]
 

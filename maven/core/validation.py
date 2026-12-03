@@ -184,7 +184,8 @@ def requires_v2_migration(project_id: str, tier1_db_path: str) -> tuple[bool, Op
     Returns:
         Tuple of (needs_migration, reason_message)
     """
-    from maven.core.database import get_db, DATASHEET_TABLE
+    from maven.core.config import DATASHEET_TABLE
+    from maven.core.database import get_db
 
     if not Path(tier1_db_path).exists():
         return False, None  # No database to migrate
@@ -200,3 +201,85 @@ def requires_v2_migration(project_id: str, tier1_db_path: str) -> tuple[bool, Op
 
     except Exception as e:
         return False, f"Could not check schema version: {str(e)}"
+
+
+def validate_dropdown_value(value: any, valid_options: list[str], field_type: str) -> str:
+    """
+    Validate dropdown field value against valid options.
+
+    Handles None, empty lists, invalid values by converting to empty string.
+
+    Args:
+        value: Value from model output
+        valid_options: List of valid option strings
+        field_type: Field type (e.g., "dropdown", "radio")
+
+    Returns:
+        Validated value (empty string if invalid)
+    """
+    # Handle None
+    if value is None:
+        return ""
+
+    # Handle empty list
+    if isinstance(value, list):
+        if len(value) == 0:
+            return ""
+        # If list with items, take first item
+        value = value[0] if len(value) > 0 else ""
+
+    # Convert to string
+    value_str = str(value).strip() if value else ""
+
+    # If no valid options provided, return value as-is
+    if not valid_options:
+        return value_str
+
+    # Check if value is in valid options
+    if value_str in valid_options:
+        return value_str
+
+    # Value not in valid options - return empty string
+    return ""
+
+
+def validate_model_output(output: dict[str, any], field_schema: dict[str, dict]) -> dict[str, any]:
+    """
+    Validate model output against field schema.
+
+    Handles None values, invalid dropdown values, type mismatches.
+
+    Args:
+        output: Raw model output dictionary
+        field_schema: Field schema with type, options, visible, required info
+
+    Returns:
+        Validated output dictionary with sanitized values
+    """
+    validated = {}
+
+    for field_path, value in output.items():
+        # Get field metadata from schema
+        field_meta = field_schema.get(field_path, {})
+        field_type = field_meta.get("type", "string")
+        field_visible = field_meta.get("visible", True)
+        field_options = field_meta.get("options", None)
+
+        # Handle None values - convert to empty string
+        if value is None:
+            validated[field_path] = ""
+            continue
+
+        # Validate dropdown/radio fields (only if visible)
+        if field_type in ["dropdown", "radio"] and field_visible and field_options:
+            validated[field_path] = validate_dropdown_value(value, field_options, field_type)
+        else:
+            # For other field types, convert None to empty string, keep value otherwise
+            validated[field_path] = value if value is not None else ""
+
+    # Add any fields from schema that weren't in output (set to empty string)
+    for field_path in field_schema:
+        if field_path not in validated:
+            validated[field_path] = ""
+
+    return validated

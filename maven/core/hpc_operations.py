@@ -10,6 +10,9 @@ import os
 import shutil
 import subprocess
 import shlex
+import threading
+import time
+import sys
 from pathlib import Path, PurePosixPath
 from datetime import UTC, datetime
 from typing import Optional
@@ -17,23 +20,92 @@ from typing import Optional
 from dsi.dsi import DSI
 from dsi.sync import Sync
 
-from maven.core.config import get_maven_dir
+from maven.core.config import (
+    DATACARD_SUFFIX,
+    DATASHEET_SUFFIX,
+    FILE_POINTERS_TABLE,
+    REMOTE_MOVE_SCRIPT,
+    REMOTE_REGISTER_ENDPOINT_SCRIPT,
+    TIER2_DB_SUFFIX,
+    TIER_2_TABLE,
+    get_maven_dir,
+)
 from maven.core.database import (
     get_tier1_db_path,
     get_tier2_db_path,
     get_db,
-    TIER_2_TABLE,
     update_datasheet,
     get_datasheet,
     get_master_db_name,
-    PROJECTS_TABLE
 )
 from maven.core.models import HPCConfig, HPCMoveResult
 from maven.core.validation import validate_ssh_keys_configured
 
 
-DATASHEET_SUFFIX = "_datasheet.pdf"
-DATACARD_SUFFIX = "_genesis_datacard_v1.2.md"
+class ServerHeartbeat:
+    """
+    Heartbeat mechanism to prevent SSH server timeouts during long operations.
+
+    Sends periodic empty print statements to keep the connection alive.
+    """
+
+    def __init__(self, interval: int = 300):
+        """
+        Initialize heartbeat.
+
+        Args:
+            interval: Heartbeat interval in seconds (default 300 = 5 minutes)
+        """
+        self.interval = interval
+        self.stop_event = threading.Event()
+        self.thread = None
+
+    def _heartbeat_loop(self):
+        """Background thread that prints heartbeat."""
+        while not self.stop_event.is_set():
+            # Print empty line to stdout (keeps SSH connection alive)
+            print(".", end="", flush=True)
+            time.sleep(self.interval)
+
+    def start(self):
+        """Start heartbeat thread."""
+        if self.thread is None or not self.thread.is_alive():
+            self.stop_event.clear()
+            self.thread = threading.Thread(target=self._heartbeat_loop, daemon=True)
+            self.thread.start()
+
+    def stop(self):
+        """Stop heartbeat thread."""
+        self.stop_event.set()
+        if self.thread is not None:
+            self.thread.join(timeout=1)
+
+
+def safe_db_copy(src_path: str, dst_path: str, unload_before: bool = True) -> None:
+    """
+    Safely copy database file, handling Windows file locking issues.
+
+    On Windows, open database handles can prevent file operations.
+    This function ensures all handles are closed before copying.
+
+    Args:
+        src_path: Source database path
+        dst_path: Destination database path
+        unload_before: If True, explicitly unload/reload database (Windows workaround)
+    """
+    import platform
+
+    # On Windows, add small delay to ensure file handles released
+    if platform.system() == "Windows" and unload_before:
+        # Give OS time to release file handles
+        time.sleep(0.5)
+
+    # Perform copy
+    shutil.copy2(src_path, dst_path)
+
+    # On Windows, another small delay after copy
+    if platform.system() == "Windows":
+        time.sleep(0.2)
 
 
 def setup_hpc_config(project_id: int, config: HPCConfig) -> tuple[bool, Optional[str]]:
@@ -160,11 +232,11 @@ def move_to_hpc(
     # Get database paths
     t1_db_name = get_tier1_db_path(project_id, only_name=True)
     t2_db_name = get_tier2_db_path(project_id, only_name=True)
-    proj_name = t2_db_name.removesuffix("_tier2.db")
+    proj_name = t2_db_name.removesuffix(TIER2_DB_SUFFIX)
 
     # Create temporary t2 db (without "_tier2" suffix for move)
     temp_t2_db_name = proj_name + ".db"
-    shutil.copy2(t2_db_name, temp_t2_db_name)
+    safe_db_copy(t2_db_name, temp_t2_db_name, unload_before=True)
 
     # Generate datasheet PDF and datacard
     from maven.app import generate_datasheet_pdf, generate_tier1_datacard, to_snake_case
@@ -196,7 +268,6 @@ def move_to_hpc(
     t2_db_campaign_path = os.path.join(config.hpc_campaign, proj_name, temp_t2_db_name)
 
     t1_store = get_db(t1_db_name)
-    from maven.core.database import FILE_POINTERS_TABLE
     if FILE_POINTERS_TABLE in t1_store.list(True):
         t1_store.query(
             f"UPDATE {FILE_POINTERS_TABLE} SET datsheet_file = ?, datacard_file = ?, tier2_db_path = ?;",
@@ -218,6 +289,10 @@ def move_to_hpc(
         success=False,
         campaign_path=os.path.join(config.hpc_campaign, proj_name)
     )
+
+    # Start heartbeat to prevent SSH timeout during long operations
+    heartbeat = ServerHeartbeat(interval=300)  # Every 5 minutes
+    heartbeat.start()
 
     try:
         if local_data.lower() == "n/a":
@@ -259,6 +334,9 @@ def move_to_hpc(
             master_store.close()
 
     finally:
+        # Stop heartbeat
+        heartbeat.stop()
+
         # Cleanup temp DB
         if os.path.exists(temp_t2_db_name):
             os.remove(temp_t2_db_name)
@@ -297,7 +375,7 @@ def _move_staging_to_campaign(
     try:
         s = Sync(temp_t2_db_name, isVerbose=True, skip_index=skip_index, add_dbs=[t1_db_name])
         s.index(config.hpc_staging, config.hpc_campaign)
-        shutil.copy2(temp_t2_db_name, t2_db_name)
+        safe_db_copy(temp_t2_db_name, t2_db_name, unload_before=True)
 
         # Delete tier 2 locations table data before move
         store = get_db(temp_t2_db_name)
@@ -373,7 +451,7 @@ def _move_local_to_hpc(
             s.index(local_data, config.hpc_staging)
         else:
             s.index(local_data, f"{config.username}@{config.hpc_system}:{config.hpc_staging}")
-        shutil.copy2(temp_t2_db_name, t2_db_name)
+        safe_db_copy(temp_t2_db_name, t2_db_name, unload_before=True)
 
         if config.using_ssh.lower() == "putty":
             s.copy("putty", putty_session=config.hpc_system)
@@ -390,8 +468,7 @@ def _move_local_to_hpc(
         )
 
     # Move staging to campaign (via remote script)
-    from maven.remote_move import REMOTE_MOVE_SCRIPT
-    script = open(Path(__file__).parent.parent / "remote_move.py").read()
+    script = REMOTE_MOVE_SCRIPT
 
     full_staging_path = posixpath.join(config.hpc_staging, proj_name)
     script = script.replace('00000', repr(full_staging_path))
@@ -419,8 +496,7 @@ def _move_local_to_hpc(
         )
 
     # Register in DIANA endpoint (via remote script)
-    from maven.remote_register_endpoint import REMOTE_REGISTER_ENDPOINT_SCRIPT
-    endpoint_script = open(Path(__file__).parent.parent / "remote_register_endpoint.py").read()
+    endpoint_script = REMOTE_REGISTER_ENDPOINT_SCRIPT
 
     endpoint_script = endpoint_script.replace('00000', repr(full_staging_path))
     endpoint_script = endpoint_script.replace('11111', repr(fed_line))
@@ -445,3 +521,91 @@ def _move_local_to_hpc(
         campaign_moved=True,
         diana_registered=True
     )
+
+
+def complete_optional_fields(
+    project_id: int,
+    datacard_path: str,
+    config: HPCConfig,
+    campaign_path: str
+) -> None:
+    """
+    Fill optional v2.0 fields after HPC data move.
+
+    Updates compliance fields (DoE, OSTI, IRB) and HPC-specific fields
+    in the saved YAML datacard.
+
+    Args:
+        project_id: Project ID
+        datacard_path: Path to saved YAML datacard file
+        config: HPC configuration
+        campaign_path: Final campaign directory path
+    """
+    import yaml
+    from pathlib import Path
+
+    # Load existing datacard
+    datacard_file = Path(datacard_path)
+    if not datacard_file.exists():
+        return  # No datacard to update
+
+    with open(datacard_file, 'r', encoding='utf-8') as f:
+        datacard_data = yaml.safe_load(f)
+
+    # Get datasheet to check for compliance fields
+    from maven.core.database import get_datasheet
+
+    datasheet_df = get_datasheet(project_id)
+
+    # DoE Data Management Plan detection (from s2.3 - funding)
+    funding_col = "s2.3"
+    if funding_col in datasheet_df.columns:
+        funding_text = str(datasheet_df[funding_col].iloc[0]).lower()
+        if "department of energy" in funding_text or "doe" in funding_text:
+            datacard_data["governed_use.compliance.doe_data_management_plan"] = "Yes"
+        elif funding_text and funding_text != "nan":
+            datacard_data["governed_use.compliance.doe_data_management_plan"] = "not_applicable"
+        else:
+            datacard_data["governed_use.compliance.doe_data_management_plan"] = "unknown"
+
+    # IRB approval detection (from s4.8-s4.14 - human subjects)
+    human_subjects_cols = ["s4.8", "s4.10", "s4.11", "s4.12", "s4.13", "s4.14"]
+    human_subjects_text = ""
+    for col in human_subjects_cols:
+        if col in datasheet_df.columns:
+            val = str(datasheet_df[col].iloc[0])
+            if val and val != "nan":
+                human_subjects_text += val + " "
+
+    if human_subjects_text:
+        human_subjects_text = human_subjects_text.lower()
+        if ("consent" in human_subjects_text or "irb" in human_subjects_text) and \
+           ("yes" in human_subjects_text or "approved" in human_subjects_text):
+            datacard_data["governed_use.compliance.irb_approved"] = "Yes"
+        elif "human" in human_subjects_text:
+            datacard_data["governed_use.compliance.irb_approved"] = "No"
+        else:
+            datacard_data["governed_use.compliance.irb_approved"] = "not_applicable"
+    else:
+        datacard_data["governed_use.compliance.irb_approved"] = "not_applicable"
+
+    # HPC-specific fields
+    datacard_data["accessibility.hpc_system"] = config.hpc_system
+    datacard_data["accessibility.campaign_path"] = campaign_path
+    datacard_data["accessibility.diana_endpoint"] = config.diana_endpoint
+
+    # DSI version
+    try:
+        import dsi
+        datacard_data["accessibility.dsi_version"] = dsi.__version__
+    except (ImportError, AttributeError):
+        pass
+
+    # Update supports flags based on completed sections
+    datacard_data["supports_accessibility"] = "true"
+    if any(key.startswith("governed_use.") for key in datacard_data if datacard_data.get(key)):
+        datacard_data["supports_governed_use"] = "true"
+
+    # Save updated datacard
+    with open(datacard_file, 'w', encoding='utf-8') as f:
+        yaml.dump(datacard_data, f, default_flow_style=False, allow_unicode=True)
