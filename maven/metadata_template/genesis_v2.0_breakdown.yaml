@@ -1701,48 +1701,48 @@ interoperability:
           value:
             name:
               description: ''
-              visible: true
+              visible: false
               mapping: null
               type: string
               options: null
               length: null
-              required: true
+              required: false
               value: ''
             description:
               description: ''
-              visible: true
+              visible: false
               mapping: null
               type: string
               options: null
               length: null
-              required: true
+              required: false
               value: ''
             data_type:
               description: ''
-              visible: true
+              visible: false
               mapping: null
               type: string
               options: null
               length: null
-              required: true
+              required: false
               value: ''
             unit:
               description: ''
-              visible: true
+              visible: false
               mapping: null
               type: string
               options: null
               length: null
-              required: true
+              required: false
               value: ''
             range:
               description: ''
-              visible: true
+              visible: false
               mapping: null
               type: string
               options: null
               length: null
-              required: true
+              required: false
               value: ''
         language:
           description: Enter the language of any text in the data, as a 2-letter code. e.g., en | es | fr | de | zh
