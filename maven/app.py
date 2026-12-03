@@ -2003,8 +2003,6 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                                         f'style="cursor: help;"> ⓘ</span>',
                                         unsafe_allow_html=True,
                                     )
-                                    # st.write(display_name)
-                                    # st.caption(flattened_fields[field_name]["description"])
 
                             for row_num in range(st.session_state[count_key]):
                                 row_cols = st.columns(len(child_fields) + 1)
@@ -3060,6 +3058,7 @@ elif st.session_state.screen == "hpc_move":
 
     qid = int(st.session_state.active_qid)
     tier2_db_path = get_tier2_db_path(qid)
+    create_tier2_db(tier2_db_path)
 
     st.title("Move Data and Metadata to HPC")
 
