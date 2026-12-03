@@ -2282,7 +2282,7 @@ if get_maven_dir() is None:
     if not api_keys_exist:
         st.write("AI API Key")
         st.caption("Secret token to access an LLM provider's API")
-        api_key_input = st.text_input("AI API Key", placeholder="25-digit API key", label_visibility="collapsed",
+        api_key_input = st.text_input("AI API Key", placeholder="API token", label_visibility="collapsed",
                                       key="maven_api_key_new_app", type="password")
         st.write("AI Base URL")
         st.caption("Endpoint URL to access an LLM provider's API")
@@ -2321,7 +2321,7 @@ if not loaded_keys:
                     api_key_input = st.text_input("AI API Key", value=os.environ.get("AI_API_KEY"), type="password",
                                                   key="maven_api_key_existing_app", label_visibility="collapsed")
                 else:
-                    api_key_input = st.text_input("AI API Key", placeholder="25-digit API key", type="password",
+                    api_key_input = st.text_input("AI API Key", placeholder="API token", type="password",
                                                   key="maven_api_key_existing_app", label_visibility="collapsed")
                 st.write("AI Base URL")
                 st.caption("Endpoint (URL) to access an LLM provider's API")
