@@ -2983,8 +2983,14 @@ elif st.session_state.screen == "tier1":
     st.title("Findability Metadata")
 
     needs_tier1 = not tier1_dict
-    # this is field in v1.2 card. if present must migrate to v2.0 (current) card
-    needs_tier1_migration = tier1_dict and any("westBoundLongitude" in field_name for field_name in tier1_dict)
+
+    store1 = get_db(get_tier1_db_path(qid))
+    needs_tier1_migration = False
+    # if this field in old datacard tbl, then it is v1.2 card. must migrate to v2.0 (current) card
+    if OLD_TIER1_YAML_TABLE in store1.list(True):
+        tier1_dict = store1.get_table(OLD_TIER1_YAML_TABLE, True).iloc[0].to_dict()
+        needs_tier1_migration = tier1_dict and any("westBoundLongitude" in field_name for field_name in tier1_dict)
+    store1.close()
 
     if needs_tier1 and datasheet_df.empty:
         delete_project(qid)
