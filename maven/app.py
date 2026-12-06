@@ -2552,16 +2552,12 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
         tier1_dict_test = get_tier1_table(qid)
         _, _, flattened_fields = get_tier1_fields()
 
-        # a v1.2 table (not converted yet) has fields that are not in the v2.0 template
-        if any("westBoundLongitude" in field_name for field_name in tier1_dict_test):
-            other_metadata_disabled = True
-        else:
-            for field, val in tier1_dict_test.items():
-                # only do check on visible and required fields
-                if flattened_fields[field]["required"] and flattened_fields[field]["visible"]:
-                    if val is None or val == "" or (isinstance(val, list) and not any(x is not None and x != "" for x in val)):
-                        other_metadata_disabled = True
-                        break
+        for field, val in tier1_dict_test.items():
+            # only do check on visible and required fields
+            if flattened_fields[field]["required"] and flattened_fields[field]["visible"]:
+                if val is None or val == "" or (isinstance(val, list) and not any(x is not None and x != "" for x in val)):
+                    other_metadata_disabled = True
+                    break
 
     t1_btn_prefix = "" if is_metadata_btn_disabled or other_metadata_disabled else "✅ "
     if st.sidebar.button(f"{t1_btn_prefix}Findability Metadata", disabled=is_metadata_btn_disabled, width="stretch",
@@ -2986,10 +2982,10 @@ elif st.session_state.screen == "tier1":
 
     store1 = get_db(get_tier1_db_path(qid))
     needs_tier1_migration = False
-    # if this field in old datacard tbl, then it is v1.2 card. must migrate to v2.0 (current) card
+    # if old datacard tbl is not empty, then project was using v1.2 card. must migrate to v2.0 (current) card
     if OLD_TIER1_YAML_TABLE in store1.list(True):
         tier1_dict = store1.get_table(OLD_TIER1_YAML_TABLE, True).iloc[0].to_dict()
-        needs_tier1_migration = tier1_dict and any("westBoundLongitude" in field_name for field_name in tier1_dict)
+        needs_tier1_migration = True
     store1.close()
 
     if needs_tier1 and datasheet_df.empty:
