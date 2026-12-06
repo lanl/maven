@@ -143,7 +143,8 @@ MIGRATED_TABLE = "migrated_projects"
 
 DATASHEET_TABLE = "datasheet"
 FILE_POINTERS_TABLE = "metadata_file_paths"
-TIER1_YAML_TABLE = "datacard_yaml"
+TIER1_YAML_TABLE = "genesis_datacard"
+OLD_TIER1_YAML_TABLE = "datacard_yaml"
 OLD_TIER1_MARKDOWN_TABLE = "datacard_markdown"
 
 DATASHEET_SUFFIX = "_datasheet.pdf"
@@ -3009,7 +3010,7 @@ elif st.session_state.screen == "tier1":
 
         store = get_db(get_tier1_db_path(qid))
         if needs_tier1_migration:
-            for table_name in (TIER1_YAML_TABLE, OLD_TIER1_MARKDOWN_TABLE):
+            for table_name in (OLD_TIER1_YAML_TABLE, OLD_TIER1_MARKDOWN_TABLE):
                 old_table_name = f"{table_name}_old"
                 store.query(f"ALTER TABLE {table_name} RENAME TO {old_table_name}")
                 
