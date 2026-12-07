@@ -75,7 +75,6 @@ import shlex
 import getpass
 import socket
 import re
-import sys
 import tempfile
 try:
     from openai import OpenAI
@@ -108,6 +107,7 @@ from maven.ursa_autofill import (
     summarize_autofill,
 )
 
+from maven.lanl_checks import lanl_kerberos_check
 from maven.genesis_dc_agent import run_tier1_yaml
 from ursa.agents.chat_agent import ChatAgent
 try:
@@ -1487,57 +1487,6 @@ def validate_rosy(rosy_id:str, rosy_z_num:int, verify_ssl=False):
     except Exception:
         st.error("Error accessing ROSY; ensure you are on an approved network.")
         st.stop()
-
-
-def kerberos_check():
-    if sys.platform in {"darwin", "linux"}:
-        klist_path = shutil.which("klist")
-        if klist_path is None:
-            st.error("Kerberos is required to access HPC")
-            st.stop()
-
-        result = subprocess.run([klist_path], capture_output=True, text=True, check=False)
-
-        output = f"{result.stdout}\n{result.stderr}"
-
-        principal_line = next((line for line in output.splitlines() if re.match(r"^\s*(default\s+)?principal\s*:", line, re.IGNORECASE)), None)
-
-        if principal_line is None:
-            if sys.platform == "linux":
-                st.error("No Kerberos ticket found. In a new terminal run 'kinit' to create one and then try again here.")
-            else:
-                st.error("No Kerberos ticket found. Create one and try again.")
-            st.stop()
-
-        match = re.search(r"principal:\s*(.+)$", principal_line, re.IGNORECASE)
-        if match is None:
-            if sys.platform == "linux":
-                st.error("Kerberos check was invalid. In a new terminal, run 'kdestroy' and 'kinit'. After, try again here.")
-            else:
-                st.error("Kerberos ticket was invalid. Close existing ticket, recreate one, and try again here.")
-            st.stop()
-
-        principal = match.group(1).strip()
-
-        username, separator, realm = principal.partition("@")
-
-        if not separator or not username or not realm:
-            if sys.platform == "linux":
-                st.error("Invalid Kerberos ticket; must resemble 'user@lanl.gov'. In a new terminal, run 'kdestroy' and 'kinit'. After, try again here.")
-            else:
-                st.error("Invalid Kerberos ticket; must resemble 'user@lanl.gov'. Change existing ticket and try again.")
-            st.stop()
-
-        if username.isnumeric():
-            st.error(f"Select the Kerberos ticket with an alphabetical username not '{username}'")
-            st.stop()
-
-        if any(char.isdigit() for char in realm) or not realm.lower().endswith("lanl.gov"):
-            if sys.platform == "linux":
-                st.error("Invalid Kerberos ticket; must end with 'lanl.gov'. In a new terminal, run 'kdestroy' and 'kinit'. After, try again here.")
-            else:
-                st.error("Invalid Kerberos ticket; must end with 'lanl.gov'. Change existing ticket and try again.")
-            st.stop()
 
 
 @st.dialog("Confirm Data Changes", width="medium", dismissible=False)
@@ -3373,7 +3322,10 @@ elif st.session_state.screen == "hpc_move":
                     st.session_state.tier2_loc_dict = existing_loc_dict
                     st.rerun()
 
-            kerberos_check()
+            error_output = lanl_kerberos_check()
+            if error_output is not None:
+                st.error(error_output)
+                st.stop()
 
             if local_data_input.lower() == "n/a":
                 if not (hpc_staging_path.is_absolute() and hpc_staging_path.is_dir()):
@@ -3636,7 +3588,10 @@ elif st.session_state.screen == "hpc_move":
                 confirm_unchanged_data_dialog(qid, has_moved)
                 st.stop()
 
-            kerberos_check()
+            error_output = lanl_kerberos_check()
+            if error_output is not None:
+                st.error(error_output)
+                st.stop()
 
             # if local data has been moved in this session and user hasn't changed screens, then check for existing folders already happened earlier
             if not st.session_state.local_to_staging_moved:
