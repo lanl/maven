@@ -2962,6 +2962,8 @@ elif st.session_state.screen == "tier1":
         store = get_db(get_tier1_db_path(qid))
         if needs_tier1_migration:
             for table_name in (OLD_TIER1_YAML_TABLE, OLD_TIER1_MARKDOWN_TABLE):
+                if table_name not in store.list(True):
+                    continue
                 old_table_name = f"{table_name}_old"
                 store.query(f"ALTER TABLE {table_name} RENAME TO {old_table_name}")
                 
