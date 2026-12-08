@@ -3686,7 +3686,7 @@ elif st.session_state.screen == "hpc_move":
             temp_t2_db_name = proj_name + ".db"
             shutil.copy2(t2_db_name, temp_t2_db_name)
 
-            t2_db_campaign_path = os.path.join(hpc_campaign, proj_name, temp_t2_db_name)
+            t2_db_campaign_path = posixpath.join(hpc_campaign, proj_name, temp_t2_db_name)
             t1_store = get_db(t1_db_name)
             datasheet_df = t1_store.get_table(DATASHEET_TABLE, True)
             t1_store.close()
@@ -3704,10 +3704,10 @@ elif st.session_state.screen == "hpc_move":
                 new_tier1_dc_loc = os.path.join(local_data, full_genesis_dc_name)
                 data_folder_name = Path(local_data).name
             generate_datasheet_pdf(datasheet_df, new_datasheet_loc)
-            generate_tier1_datacard(qid, new_tier1_dc_loc, hpc_name, os.path.join(hpc_campaign, proj_name, data_folder_name))
+            generate_tier1_datacard(qid, new_tier1_dc_loc, hpc_name, posixpath.join(hpc_campaign, proj_name, data_folder_name))
 
-            datasheet_campaign_path = os.path.join(hpc_campaign, proj_name, data_folder_name, full_name)
-            datacard_campaign_path = os.path.join(hpc_campaign, proj_name, data_folder_name, full_genesis_dc_name)
+            datasheet_campaign_path = posixpath.join(hpc_campaign, proj_name, data_folder_name, full_name)
+            datacard_campaign_path = posixpath.join(hpc_campaign, proj_name, data_folder_name, full_genesis_dc_name)
             t1_store = get_db(t1_db_name)
             if FILE_POINTERS_TABLE in t1_store.list(True):
                 t1_store.query(f"UPDATE {FILE_POINTERS_TABLE} SET datsheet_file = ?, datacard_file = ?, tier2_db_path = ?;", 
@@ -3722,7 +3722,7 @@ elif st.session_state.screen == "hpc_move":
             skip_index = st.session_state.unchanged_data
 
             # diana federation endpoint entry for this project
-            fed_line = f"HPC,{hpc_name},{os.path.join(hpc_campaign, proj_name, t1_db_name)},data,{username},{contact_email},{datetime.now(UTC).time()}"
+            fed_line = f"HPC,{hpc_name},{posixpath.join(hpc_campaign, proj_name, t1_db_name)},data,{username},{contact_email},{datetime.now(UTC).time()}"
 
             if local_data.lower() == "n/a":
                 shell = os.environ.get("SHELL")
@@ -3959,7 +3959,7 @@ elif st.session_state.screen == "hpc_move":
                     st.stop()                
 
             # set user group and access permissions after move
-            full_campaign_path = os.path.join(hpc_campaign, proj_name)
+            full_campaign_path = posixpath.join(hpc_campaign, proj_name)
             if local_data.lower() == "n/a":
                 if user_group:
                     with st.spinner("Updating user group on Campaign"):
@@ -4031,4 +4031,4 @@ elif st.session_state.screen == "hpc_move":
             st.session_state.local_to_staging_moved = False
             st.session_state.staging_to_campaign_moved = False
 
-            st.success(f"Successfully moved data with DSI to HPC campaign: {os.path.join(hpc_campaign, proj_name)}/")
+            st.success(f"Successfully moved data with DSI to HPC campaign: {posixpath.join(hpc_campaign, proj_name)}/")
