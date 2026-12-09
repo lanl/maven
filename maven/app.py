@@ -69,12 +69,12 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle
 import html
+import time
 import subprocess
 import shlex
 import getpass
 import socket
 import re
-import sys
 import tempfile
 # any import failure here is almost always a stale CA bundle / TLS interception, not a missing package
 try:
@@ -143,6 +143,7 @@ from maven.ursa_autofill import (
     summarize_autofill,
 )
 
+from maven.lanl_checks import lanl_kerberos_check
 from maven.genesis_dc_agent import run_tier1_yaml
 from ursa.agents.chat_agent import ChatAgent
 try:
@@ -181,7 +182,8 @@ MIGRATED_TABLE = "migrated_projects"
 
 DATASHEET_TABLE = "datasheet"
 FILE_POINTERS_TABLE = "metadata_file_paths"
-TIER1_YAML_TABLE = "datacard_yaml"
+TIER1_YAML_TABLE = "genesis_datacard"
+OLD_TIER1_YAML_TABLE = "datacard_yaml"
 OLD_TIER1_MARKDOWN_TABLE = "datacard_markdown"
 
 DATASHEET_SUFFIX = "_datasheet.pdf"
@@ -531,15 +533,15 @@ def flattened_tier1_fields(yaml_dict: dict, parent_lists = False):
         if not children and not parent_lists:
             result[path] = field
             return
-        if children and parent_lists and "type" in field.keys():
-            result[path] = {"length": field["length"]}
+        if children and parent_lists and "type" in field.keys() and field["length"] > 1:
+            result.append(path)
             return
 
         for key, child in children.items():
             child_path = f"{path}.{key}"
             walk(child, child_path, result, parent_lists)
 
-    result = {}
+    result = [] if parent_lists else {}
     for key, field_data in yaml_dict.items():
         walk(field_data, key, result, parent_lists)
     return result
@@ -549,21 +551,13 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
     # first fill default values for any dataset
     for field_name, flattened_dict in flattened_fields.items():
         leaf_value = flattened_dict["value"]
-        # identify which leaf nodes are lists and make them the max length
+        # identify which leaf nodes are lists and clean them up
         if flattened_dict["type"] == "list":
-            max_length = flattened_dict["length"]
             if tier1_dict[field_name] in ("", None):
-                # skip padding if this field just mirrors another field's value (mapping) -- it's overwritten later anyway
-                if flattened_dict["mapping"] is None:
-                    leaf_value.extend([None] * max(0, max_length - len(leaf_value)))
-                tier1_dict[field_name] = leaf_value
+                tier1_dict[field_name] = []
             elif isinstance(tier1_dict[field_name], list):
-                if len(tier1_dict[field_name]) < max_length:
-                    padded_list = tier1_dict[field_name] + [None] * max(0, max_length - len(tier1_dict[field_name]))
-                    tier1_dict[field_name] = padded_list
-                elif len(tier1_dict[field_name]) > max_length:
-                    # defensive: nothing guarantees the AI model respects the schema's max list length
-                    tier1_dict[field_name] = tier1_dict[field_name][:max_length]
+                cleaned_vals = [x for x in tier1_dict[field_name] if x not in (None, "")]
+                tier1_dict[field_name] = cleaned_vals
             else:
                 st.error(f"{field_name} value in AI model output must be empty string or list. Try again.")
                 st.stop()
@@ -615,10 +609,9 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
     # now identify which parent fields are lists and make all their children lists too
     list_parents = flattened_tier1_fields(datacard_dict, True)
     for key, value in tier1_dict.items():
-        for parent_name, parent_dict in list_parents.items():
-            # substring match on purpose (parent paths are dot-prefixes of child paths)
+        for parent_name in list_parents:
             if parent_name in key:
-                tier1_dict[key] = [value] + [None] * (parent_dict["length"] - 1)
+                tier1_dict[key] = [value]
                 break
     return tier1_dict
 
@@ -858,7 +851,7 @@ def generate_tier1_datacard(qid: int, output_file: str, hpc_name = None, hpc_cam
 
     # reformat leaf nodes that are in parent list
     datacard_dict, _, _ = get_tier1_fields()
-    list_parents = flattened_tier1_fields(datacard_dict, True).keys()
+    list_parents = flattened_tier1_fields(datacard_dict, True)
     for original_key in list(flattened_fields_dict.keys()):
         for parent_name in list_parents:
             # substring match on dotted path; break so only the first (innermost) matching parent wins
@@ -1556,58 +1549,6 @@ def validate_rosy(rosy_id:str, rosy_z_num:int, verify_ssl=False):
         st.stop()
 
 
-def kerberos_check():
-    if sys.platform in {"darwin", "linux"}:
-        klist_path = shutil.which("klist")
-        if klist_path is None:
-            st.error("Kerberos is required to access HPC")
-            st.stop()
-
-        result = subprocess.run([klist_path], capture_output=True, text=True, check=False)
-
-        output = f"{result.stdout}\n{result.stderr}"
-
-        principal_line = next((line for line in output.splitlines() if re.match(r"^\s*(default\s+)?principal\s*:", line, re.IGNORECASE)), None)
-
-        if principal_line is None:
-            if sys.platform == "linux":
-                st.error("No Kerberos ticket found. In a new terminal run 'kinit' to create one and then try again here.")
-            else:
-                st.error("No Kerberos ticket found. Create one and try again.")
-            st.stop()
-
-        match = re.search(r"principal:\s*(.+)$", principal_line, re.IGNORECASE)
-        if match is None:
-            if sys.platform == "linux":
-                st.error("Kerberos check was invalid. In a new terminal, run 'kdestroy' and 'kinit'. After, try again here.")
-            else:
-                st.error("Kerberos ticket was invalid. Close existing ticket, recreate one, and try again here.")
-            st.stop()
-
-        principal = match.group(1).strip()
-
-        username, separator, realm = principal.partition("@")
-
-        if not separator or not username or not realm:
-            if sys.platform == "linux":
-                st.error("Invalid Kerberos ticket; must resemble 'user@lanl.gov'. In a new terminal, run 'kdestroy' and 'kinit'. After, try again here.")
-            else:
-                st.error("Invalid Kerberos ticket; must resemble 'user@lanl.gov'. Change existing ticket and try again.")
-            st.stop()
-
-        # a numeric principal or digit-bearing realm usually means the wrong (service/host) ticket is active
-        if username.isnumeric():
-            st.error(f"Select the Kerberos ticket with an alphabetical username not '{username}'")
-            st.stop()
-
-        if any(char.isdigit() for char in realm) or not realm.lower().endswith("lanl.gov"):
-            if sys.platform == "linux":
-                st.error("Invalid Kerberos ticket; must end with 'lanl.gov'. In a new terminal, run 'kdestroy' and 'kinit'. After, try again here.")
-            else:
-                st.error("Invalid Kerberos ticket; must end with 'lanl.gov'. Change existing ticket and try again.")
-            st.stop()
-
-
 @st.dialog("Confirm Data Changes", width="medium", dismissible=False)
 def confirm_unchanged_data_dialog(qid: int, local_data: str):
     st.subheader(f"The data at '{local_data}' was recently moved")
@@ -1923,23 +1864,29 @@ def generate_tier1_yaml(datasheet_df, datacard_dict, reference_guide, flattened_
     return complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
 
 
-def highlight_invalid_field(field_type, label):
+def highlight_invalid_field(field_type, label, options, parent_num):
     if label not in st.session_state.invalid_fields:
         return
 
-    input_test_ids = {
-        "string": "stTextInput",
-        "dropdown": "stSelectbox",
-        "int": "stNumberInput",
-    }
+    if field_type == "dropdown" and parent_num is None and options is not None and len(options) <=10:
+        field_type = "segmented"
 
-    test_id = input_test_ids[field_type]
+    if field_type == "segmented":
+        selector = f'div[data-testid="stButtonGroup"] [aria-label="{label}"]'
+    else:
+        input_test_ids = {
+            "string": "stTextInput",
+            "dropdown": "stSelectbox",
+            "int": "stNumberInput",
+        }
+
+        test_id = input_test_ids[field_type]
+        selector = f'div[data-testid="{test_id}"]:has(input[aria-label="{label}"]) input'
+
     st.markdown(
         f"""
         <style>
-        div[data-testid="{test_id}"]:has(
-            input[aria-label="{label}"]
-        ) input {{
+        {selector} {{
             border: 5px solid red !important;
             border-radius: 8px !important;
         }}
@@ -1948,36 +1895,74 @@ def highlight_invalid_field(field_type, label):
         unsafe_allow_html=True,
     )
 
-def render_leaf_input(field_dict, widget_key, value, parent_num=None):
+
+def add_list_item(count_key):
+    st.session_state[count_key] += 1
+
+
+def delete_list_item(count_key):
+    if st.session_state[count_key] > 1:
+        st.session_state[count_key] -= 1
+
+
+def render_leaf_input(qid, field_dict, widget_key, value, parent_num=None):
     field_type = field_dict["type"]
 
     # A leaf list renders one text input for each item.
     if field_type == "list":
-        result = []
-        for index, item in enumerate(value):
-            label = f"{widget_key}_{index}"
-            highlight_invalid_field("string", label)
-            result.append(st.text_input(label=label, value="" if pd.isna(item) else str(item),
-                                        key=f"field{index}_{widget_key}", label_visibility="collapsed")
-            )
+        count_key = f"list_count_{widget_key}_{qid}"
+        if count_key not in st.session_state:
+            st.session_state[count_key] = max(1, len(value))
 
+        result = []
+        display_cols = st.columns(st.session_state[count_key])
+        for index in range(st.session_state[count_key]):
+            label = f"{widget_key}_{index}"
+            highlight_invalid_field("string", label, field_dict["options"], parent_num)
+            with display_cols[index]:
+                initial_val = value[index] if index < len(value) else ""
+                result.append(st.text_input(label=label, value="" if pd.isna(initial_val) else str(initial_val),
+                                            key=f"field_{index}_{widget_key}", label_visibility="collapsed")
+                )
+
+        l_list, r_list = st.columns(2)
+        with l_list:
+            st.form_submit_button(
+                "＋",
+                key=f"add_list_item_{count_key}",
+                on_click=add_list_item,
+                args=(count_key,),
+                width="stretch"
+            )
+        with r_list:
+            st.form_submit_button(
+                "－",
+                key=f"delete_list_item_{count_key}",
+                on_click=delete_list_item,
+                args=(count_key,),
+                width="stretch",
+                disabled=st.session_state[count_key] == 1
+            )
         return result
 
     if parent_num is not None:
-        value = value[parent_num]
+        value = value[parent_num] if parent_num < len(value) else None
         label = f"{widget_key}_{parent_num}"
-        state_key = f"field{parent_num}_{widget_key}"
+        state_key = f"field_{parent_num}_{widget_key}"
     else:
         label = widget_key
         state_key = f"field_{widget_key}"
 
-    highlight_invalid_field(field_type, label)
+    highlight_invalid_field(field_type, label, field_dict["options"], parent_num)
 
     if field_type == "string":
         return st.text_input(label=label, value="" if pd.isna(value) else str(value), key=state_key, label_visibility="collapsed")
 
     if field_type == "dropdown":
         options = list(field_dict["options"])
+        if len(options) <= 10 and parent_num is None:
+            return st.segmented_control(label=label, options=options, default=value if value in options else None, 
+                                        key=state_key, label_visibility="collapsed")
         index = options.index(value) if value is not None and value in options else None
         return st.selectbox(label=label, options=options, index=index, key=state_key, label_visibility="collapsed")
 
@@ -2002,7 +1987,7 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
 
         actual_yaml_struct = rebuild_yaml_structure(tier1_dict)
 
-        def render_yaml_portion(data, path=(), depth=0, parent_list = False, parent_num=0):
+        def render_yaml_portion(data, path=(), depth=0):
 
             for key, value in data.items():
                 current_path = (*path, key)
@@ -2036,22 +2021,72 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
 
                 if isinstance(value, dict):
                     # if parent field is a list itself duplicate generation of children fields
-                    # only do so if length of parent field is more than 1. if not, then generate that normally
-                    # allows us to edit if parent fields if should/should not be lists despite definition
-                    if nested_value.get("type", "") == "list" and nested_value.get("length", "") != "" and nested_value["length"] > 1:
-                        for num_parent_val in range(nested_value["length"]):
-                            with content:
-                                if depth == 0:
-                                    st.write(f"### {key.replace("_", " ")} {num_parent_val+1}")
-                                    st.caption(datacard_dict[key]["description"])
-                                st.write(f"**{key.replace("_", " ")} {num_parent_val+1}**")
-                                render_yaml_portion(
-                                    value,
-                                    path=current_path,
-                                    depth=max(0.75, depth-1.25),
-                                    parent_list=True,
-                                    parent_num=num_parent_val
-                                )
+                    if nested_value.get("type", "") == "list":
+                        with content:                            
+                            child_fields = {k:k.removeprefix(widget_key + ".") for k in flattened_fields if k.startswith(widget_key + ".")}
+                            count_key = f"parent_list_{qid}_{widget_key}"
+
+                            if count_key not in st.session_state:
+                                parts = next(iter(child_fields.values())).split(".")
+                                child_val = value
+                                for p in parts:
+                                    child_val = child_val[p]
+                                st.session_state[count_key] = max(1, len(child_val) if nested_value["length"] > 1 else 1)
+
+                            st.write(f"**{key.replace("_", " ")}**")
+                            st.caption(nested_value["description"])
+
+                            _, content2 = st.columns([depth if depth==1 else depth-1, 12])
+
+                            with content2:
+                                child_field_cols = st.columns(len(child_fields))
+                                for i, (field_name, display_name) in enumerate(child_fields.items()):
+                                    with child_field_cols[i]:
+                                        st.write(
+                                            f'{html.escape(display_name + (" *" if flattened_fields[field_name]["required"] else ""))} '
+                                            f'<span title="{html.escape(flattened_fields[field_name]["description"], quote=True)}" '
+                                            f'style="cursor: help;"> ⓘ</span>',
+                                            unsafe_allow_html=True,
+                                        )
+
+                                for row_num in range(st.session_state[count_key]):
+                                    row_cols = st.columns(len(child_fields))
+                                    for i, (field_name, display_name) in enumerate(child_fields.items()):
+                                        with row_cols[i]:
+                                            field_dict = flattened_fields[field_name]
+                                            actual_field_reqs.setdefault(field_name, field_dict["required"])
+
+                                            parts = display_name.split(".")
+                                            temp_val = value
+                                            for p in parts:
+                                                temp_val = temp_val[p]
+
+                                            new_value = render_leaf_input(qid, field_dict, field_name, temp_val, 
+                                                                          row_num if nested_value["length"] > 1 else None)
+                                            if nested_value["length"] > 1:
+                                                updated_values.setdefault(field_name, []).append(new_value)
+                                            else:
+                                                updated_values[field_name] = new_value
+
+                                if nested_value["length"] > 1:
+                                    l_list, r_list = st.columns(2)
+                                    with l_list:
+                                        st.form_submit_button(
+                                            "＋",
+                                            key=f"add_parent_row_{qid}_{widget_key}",
+                                            on_click=add_list_item,
+                                            args=(count_key,),
+                                            width="stretch"
+                                        )
+                                    with r_list:
+                                        st.form_submit_button(
+                                            "－",
+                                            key=f"delete_parent_row_{qid}_{widget_key}",
+                                            on_click=delete_list_item,
+                                            args=(count_key,),
+                                            width="stretch",
+                                            disabled=st.session_state[count_key] == 1
+                                        )
                     else:
                         with content:
                             if depth == 0:
@@ -2061,9 +2096,7 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                         render_yaml_portion(
                             value,
                             path=current_path,
-                            depth=depth + 1,
-                            parent_list=parent_list,
-                            parent_num=parent_num if parent_list else 0
+                            depth=depth + 1
                         )
                 else:
                     with content:
@@ -2075,24 +2108,42 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                             st.write(key.replace("_", " ") + (" *" if is_required else ""))
                             st.caption(field_dict["description"])
 
-                            new_value = render_leaf_input(field_dict, widget_key, value, parent_num if parent_list else None)
-
-                            if parent_list and field_dict["type"] != "list":
-                                updated_values.setdefault(widget_key, []).append(new_value)
-                            else:
-                                updated_values[widget_key] = new_value
+                            new_value = render_leaf_input(qid, field_dict, widget_key, value)
+                            updated_values[widget_key] = new_value
 
         render_yaml_portion(actual_yaml_struct)
 
-        save_col, next_col = st.columns(2)
-        with save_col:
-            submitted = st.form_submit_button("Save Metadata", key=f"save_tier1_{qid}", width="stretch")
-        with next_col:
-            next_clicked = st.form_submit_button("Continue to Usability/AI-Ready Metadata ➡", key=f"next_tier2_{qid}", 
-                                                    width="stretch", type="primary")
+        st.markdown(
+            """
+            <style>
+            .st-key-tier1-save-bar {
+                position: fixed;
+                bottom: 1rem;
+                right: 1rem;
+                width: min(700px, calc(100vw - 2rem));
+                z-index: 999;
+                background-color: white;
+                padding: 0.75rem;
+                border: 1px solid rgba(128, 128, 128, 0.3);
+                border-radius: 0.5rem;
+                box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15);
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
 
-    if st.session_state.invalid_fields:
-        st.error("Please complete all missing required fields above")
+        with st.container(key="tier1-save-bar"):
+            message_area = st.empty()
+            if st.session_state.invalid_fields:
+                st.error("Please complete all missing required fields above")
+
+            save_col, next_col = st.columns(2)
+            with save_col:
+                submitted = st.form_submit_button("Save Metadata", key=f"save_tier1_{qid}", width="stretch")
+            with next_col:
+                next_clicked = st.form_submit_button("Continue to Usability/AI-Ready Metadata ➡", key=f"next_tier2_{qid}", 
+                                                        width="stretch", type="primary")
 
     if submitted or next_clicked:
         invalid_fields = []
@@ -2144,7 +2195,25 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                 st.session_state.staging_to_campaign_moved = False
                 st.rerun()
             else:
-                st.success("Findability Metadata Saved.")
+                message_area.success("Findability Metadata Saved.")
+                time.sleep(5)
+                message_area.empty()
+
+
+@st.fragment(run_every=0.5)
+def start_tier1_generation(qid):
+    ready_key = f"tier1_generation_ready_{qid}"
+    start_key = f"tier1_loading_started_{qid}"
+
+    if start_key not in st.session_state:
+        st.session_state[start_key] = time.monotonic()
+
+    # Give the loading screen time to render before starting the slow work.
+    if time.monotonic() - st.session_state[start_key] >= 0.5:
+        st.session_state[ready_key] = True
+        del st.session_state[start_key]
+        st.rerun()  # Full app rerun
+
 
 # -----------------------------
 # App start
@@ -2233,7 +2302,7 @@ if get_maven_dir() is None:
     if not api_keys_exist:
         st.write("AI API Key")
         st.caption("Secret token to access an LLM provider's API")
-        api_key_input = st.text_input("AI API Key", placeholder="25-digit API key", label_visibility="collapsed",
+        api_key_input = st.text_input("AI API Key", placeholder="API token", label_visibility="collapsed",
                                       key="maven_api_key_new_app", type="password")
         st.write("AI Base URL")
         st.caption("Endpoint URL to access an LLM provider's API")
@@ -2272,7 +2341,7 @@ if not loaded_keys:
                     api_key_input = st.text_input("AI API Key", value=os.environ.get("AI_API_KEY"), type="password",
                                                   key="maven_api_key_existing_app", label_visibility="collapsed")
                 else:
-                    api_key_input = st.text_input("AI API Key", placeholder="25-digit API key", type="password",
+                    api_key_input = st.text_input("AI API Key", placeholder="API token", type="password",
                                                   key="maven_api_key_existing_app", label_visibility="collapsed")
                 st.write("AI Base URL")
                 st.caption("Endpoint (URL) to access an LLM provider's API")
@@ -2491,28 +2560,24 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
         all_data = get_datasheet(qid)
         if any(not section_complete(idx, all_data)[0] for idx in SECTION_BY_IDX):
             is_metadata_btn_disabled = True
-        else:
-            qid = int(st.session_state.active_qid)
-            if not get_tier1_table(qid, check_exists=True):
-                is_metadata_btn_disabled = True
+        # else:
+        #     qid = int(st.session_state.active_qid)
+        #     if not get_tier1_table(qid, check_exists=True):
+        #         is_metadata_btn_disabled = True
 
     other_metadata_disabled = False
-    if st.session_state.active_qid is None or is_metadata_btn_disabled:
+    if st.session_state.active_qid is None or is_metadata_btn_disabled or not get_tier1_table(st.session_state.active_qid, check_exists=True):
         other_metadata_disabled = True
     else:
         tier1_dict_test = get_tier1_table(qid)
         _, _, flattened_fields = get_tier1_fields()
 
-        # a v1.2 table (not converted yet) has fields that are not in the v2.0 template
-        if any("westBoundLongitude" in field_name for field_name in tier1_dict_test):
-            other_metadata_disabled = True
-        else:
-            for field, val in tier1_dict_test.items():
-                # only do check on visible and required fields
-                if flattened_fields[field]["required"] and flattened_fields[field]["visible"]:
-                    if val is None or val == "" or (isinstance(val, list) and (val[0] is None or val[0] == "")):
-                        other_metadata_disabled = True
-                        break
+        for field, val in tier1_dict_test.items():
+            # only do check on visible and required fields
+            if flattened_fields[field]["required"] and flattened_fields[field]["visible"]:
+                if val is None or val == "" or (isinstance(val, list) and not any(x is not None and x != "" for x in val)):
+                    other_metadata_disabled = True
+                    break
 
     t1_btn_prefix = "" if is_metadata_btn_disabled or other_metadata_disabled else "✅ "
     if st.sidebar.button(f"{t1_btn_prefix}Findability Metadata", disabled=is_metadata_btn_disabled, width="stretch",
@@ -2934,11 +2999,16 @@ elif st.session_state.screen == "tier1":
     datasheet_df = get_datasheet(qid, df_return=True)
 
     st.title("Findability Metadata")
-    st.subheader("Click the Save button at the bottom of the screen to apply any changes")
 
     needs_tier1 = not tier1_dict
-    # this is field in v1.2 card. if present must migrate to v2.0 (current) card
-    needs_tier1_migration = tier1_dict and any("westBoundLongitude" in field_name for field_name in tier1_dict)
+
+    store1 = get_db(get_tier1_db_path(qid))
+    needs_tier1_migration = False
+    # if old datacard tbl is not empty, then project was using v1.2 card. must migrate to v2.0 (current) card
+    if OLD_TIER1_YAML_TABLE in store1.list(True):
+        tier1_dict = store1.get_table(OLD_TIER1_YAML_TABLE, True).iloc[0].to_dict()
+        needs_tier1_migration = True
+    store1.close()
 
     if needs_tier1 and datasheet_df.empty:
         # both tier1 and datasheet missing means an orphaned project row; clean it up instead of crashing below
@@ -2951,13 +3021,23 @@ elif st.session_state.screen == "tier1":
         st.rerun()
 
     if needs_tier1 or needs_tier1_migration:
+        ready_key = f"tier1_generation_ready_{qid}"
+
+        if not st.session_state.get(ready_key, False):
+            start_tier1_generation(qid)
+            st.stop()
+
+        # Consume the flag before starting generation.
+        del st.session_state[ready_key]
         tier1_dict_new = generate_tier1_yaml(datasheet_df, datacard_dict, reference_guide, flattened_fields,
                                              old_tier1_dict=tier1_dict if needs_tier1_migration else None,
                                              incomplete_message=" update" if needs_tier1_migration else " generation")
 
         store = get_db(get_tier1_db_path(qid))
         if needs_tier1_migration:
-            for table_name in (TIER1_YAML_TABLE, OLD_TIER1_MARKDOWN_TABLE):
+            for table_name in (OLD_TIER1_YAML_TABLE, OLD_TIER1_MARKDOWN_TABLE):
+                if table_name not in store.list(True):
+                    continue
                 old_table_name = f"{table_name}_old"
                 store.query(f"ALTER TABLE {table_name} RENAME TO {old_table_name}")
                 
@@ -2969,6 +3049,9 @@ elif st.session_state.screen == "tier1":
         store.close()
         st.rerun()
 
+    # st.subheader("Click the Save or Continue button at the bottom of the screen to apply any changes")
+    st.write("#### Review model-generated answers for correctness. Required fields are marked with an asterisk (*).")
+    st.write("#### If you make changes, click the *Save* button to apply them. Click *Continue* to move to the next screen.")
     render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields)
 
 
@@ -3051,6 +3134,7 @@ elif st.session_state.screen == "hpc_move":
 
     qid = int(st.session_state.active_qid)
     tier2_db_path = get_tier2_db_path(qid)
+    create_tier2_db(tier2_db_path)
 
     st.title("Move Data and Metadata to HPC")
 
@@ -3336,7 +3420,10 @@ elif st.session_state.screen == "hpc_move":
                     st.session_state.tier2_loc_dict = existing_loc_dict
                     st.rerun()
 
-            kerberos_check()
+            error_output = lanl_kerberos_check()
+            if error_output is not None:
+                st.error(error_output)
+                st.stop()
 
             if local_data_input.lower() == "n/a":
                 if not (hpc_staging_path.is_absolute() and hpc_staging_path.is_dir()):
@@ -3624,7 +3711,10 @@ elif st.session_state.screen == "hpc_move":
                 confirm_unchanged_data_dialog(qid, has_moved)
                 st.stop()
 
-            kerberos_check()
+            error_output = lanl_kerberos_check()
+            if error_output is not None:
+                st.error(error_output)
+                st.stop()
 
             # if local data has been moved in this session and user hasn't changed screens, then check for existing folders already happened earlier
             if not st.session_state.local_to_staging_moved:
@@ -3723,7 +3813,7 @@ elif st.session_state.screen == "hpc_move":
             temp_t2_db_name = proj_name + ".db"
             shutil.copy2(t2_db_name, temp_t2_db_name)
 
-            t2_db_campaign_path = os.path.join(hpc_campaign, proj_name, temp_t2_db_name)
+            t2_db_campaign_path = posixpath.join(hpc_campaign, proj_name, temp_t2_db_name)
             t1_store = get_db(t1_db_name)
             datasheet_df = t1_store.get_table(DATASHEET_TABLE, True)
             t1_store.close()
@@ -3741,10 +3831,10 @@ elif st.session_state.screen == "hpc_move":
                 new_tier1_dc_loc = os.path.join(local_data, full_genesis_dc_name)
                 data_folder_name = Path(local_data).name
             generate_datasheet_pdf(datasheet_df, new_datasheet_loc)
-            generate_tier1_datacard(qid, new_tier1_dc_loc, hpc_name, os.path.join(hpc_campaign, proj_name, data_folder_name))
+            generate_tier1_datacard(qid, new_tier1_dc_loc, hpc_name, posixpath.join(hpc_campaign, proj_name, data_folder_name))
 
-            datasheet_campaign_path = os.path.join(hpc_campaign, proj_name, data_folder_name, full_name)
-            datacard_campaign_path = os.path.join(hpc_campaign, proj_name, data_folder_name, full_genesis_dc_name)
+            datasheet_campaign_path = posixpath.join(hpc_campaign, proj_name, data_folder_name, full_name)
+            datacard_campaign_path = posixpath.join(hpc_campaign, proj_name, data_folder_name, full_genesis_dc_name)
             t1_store = get_db(t1_db_name)
             if FILE_POINTERS_TABLE in t1_store.list(True):
                 t1_store.query(f"UPDATE {FILE_POINTERS_TABLE} SET datsheet_file = ?, datacard_file = ?, tier2_db_path = ?;", 
@@ -3759,7 +3849,7 @@ elif st.session_state.screen == "hpc_move":
             skip_index = st.session_state.unchanged_data
 
             # diana federation endpoint entry for this project
-            fed_line = f"HPC,{hpc_name},{os.path.join(hpc_campaign, proj_name, t1_db_name)},data,{username},{contact_email},{datetime.now(UTC).time()}"
+            fed_line = f"HPC,{hpc_name},{posixpath.join(hpc_campaign, proj_name, t1_db_name)},data,{username},{contact_email},{datetime.now(UTC).time()}"
 
             if local_data.lower() == "n/a":
                 shell = os.environ.get("SHELL")
@@ -4021,7 +4111,7 @@ elif st.session_state.screen == "hpc_move":
                     st.stop()                
 
             # set user group and access permissions after move
-            full_campaign_path = os.path.join(hpc_campaign, proj_name)
+            full_campaign_path = posixpath.join(hpc_campaign, proj_name)
             if local_data.lower() == "n/a":
                 if user_group:
                     with st.spinner("Updating user group on Campaign"):
@@ -4095,4 +4185,4 @@ elif st.session_state.screen == "hpc_move":
             st.session_state.staging_to_campaign_moved = False
             st.session_state.dsi_move_in_progress = False
 
-            st.success(f"Successfully moved data with DSI to HPC campaign: {os.path.join(hpc_campaign, proj_name)}/")
+            st.success(f"Successfully moved data with DSI to HPC campaign: {posixpath.join(hpc_campaign, proj_name)}/")

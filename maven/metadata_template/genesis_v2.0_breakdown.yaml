@@ -846,6 +846,8 @@ discoverability:
         person:
           description: The contact person.
           visible: true
+          type: list
+          length: 1
           value:
             given_name:
               description: Enter the person's first (given) name.
@@ -1693,6 +1695,55 @@ interoperability:
           length: 3
           required: true
           value: []
+        features:
+          description: ''
+          visible: false
+          value:
+            name:
+              description: ''
+              visible: false
+              mapping: null
+              type: string
+              options: null
+              length: null
+              required: false
+              value: ''
+            description:
+              description: ''
+              visible: false
+              mapping: null
+              type: string
+              options: null
+              length: null
+              required: false
+              value: ''
+            data_type:
+              description: ''
+              visible: false
+              mapping: null
+              type: string
+              options: null
+              length: null
+              required: false
+              value: ''
+            unit:
+              description: ''
+              visible: false
+              mapping: null
+              type: string
+              options: null
+              length: null
+              required: false
+              value: ''
+            range:
+              description: ''
+              visible: false
+              mapping: null
+              type: string
+              options: null
+              length: null
+              required: false
+              value: ''
         language:
           description: Enter the language of any text in the data, as a 2-letter code. e.g., en | es | fr | de | zh
           visible: true
@@ -2198,6 +2249,8 @@ reusability:
             person:
               description: The maintainer.
               visible: true
+              type: list
+              length: 1
               value:
                 given_name:
                   description: Enter the person's first (given) name.
