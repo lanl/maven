@@ -27,7 +27,7 @@ Items below are where the generator had to choose. Check them, then record any c
 
 - `xCard.card_type`: empty
 
-## Blocks excluded by config (exclude_top_level, exclude) (18)
+## Blocks excluded by config (exclude_top_level, exclude) (17)
 
 - `*.ror_id`: 19 template fields
 - `*.orcid`: 7 template fields
@@ -38,7 +38,6 @@ Items below are where the generator had to choose. Check them, then record any c
 - `discoverability.dataset_type`: 1 template fields
 - `discoverability.authors.ai_model`: 9 template fields
 - `discoverability.authors.software`: 8 template fields
-- `interoperability.data_structure.features`: 6 template fields
 - `interoperability.data_structure.splits`: 1 template fields
 - `interoperability.data_structure.spatial_coverage`: 7 template fields
 - `interoperability.data_structure.temporal_coverage`: 4 template fields
@@ -48,7 +47,7 @@ Items below are where the generator had to choose. Check them, then record any c
 - `reusability.citation.preferred_citation.eprint`: 1 template fields
 - `reusability.additional_licenses`: 5 template fields
 
-## Manual overrides applied from the config (53)
+## Manual overrides applied from the config (57)
 
 - `discoverability.identification.name`: {'required': True}
 - `discoverability.identification.primary_id.type`: {'required': True}
@@ -73,6 +72,10 @@ Items below are where the generator had to choose. Check them, then record any c
 - `discoverability.datacard.change_log.datacard_version`: {'value': '1.0.0', 'type': 'string'}
 - `discoverability.dataset_description.tags.object_type`: {'value': 'Dataset'}
 - `reusability.integrity.checksum_available`: {'value': 'No'}
+- `discoverability.contact.person`: {'list_unit': True, 'length': 1}
+- `reusability.stewardship.maintainer.person`: {'list_unit': True, 'length': 1}
+- `interoperability.data_structure.features`: {'list_unit': False}
+- `interoperability.data_structure.features.name`: {'required': False}
 - `interoperability.related_resources.software`: {'length': 2}
 - `interoperability.related_resources.ai_models`: {'length': 2}
 - `discoverability.datacard.change_log.summary`: {'value': 'Initial datacard creation'}
@@ -104,7 +107,7 @@ Items below are where the generator had to choose. Check them, then record any c
 - `accessibility.access.intended_repositories`: {'description_add': {'after': 'If the project is moving to a DIANA Campaign, leave this empty.'}}
 - 230 descriptions replaced from `descriptions_v2.0.yaml`
 
-## Hidden fields and mappings (output_format v2: config hidden, map_from) (28)
+## Hidden fields and mappings (output_format v2: config hidden, map_from) (29)
 
 - `*.organization`: hidden
 - `supports_*`: hidden
@@ -119,6 +122,7 @@ Items below are where the generator had to choose. Check them, then record any c
 - `discoverability.datacard.created_by`: hidden
 - `discoverability.dataset_description.tags.project`: hidden
 - `discoverability.dataset_description.tags.object_type`: hidden
+- `interoperability.data_structure.features`: hidden
 - `reusability.integrity`: hidden
 - `discoverability.identification.additional_ids`: hidden
 - `discoverability.identification.supersedes`: hidden

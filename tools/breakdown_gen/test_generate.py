@@ -188,9 +188,11 @@ def test_v20_repeated_blocks_are_lists():
     f = fields(yaml.safe_load(out.read_text(encoding="utf-8")))
     blocks = {p for p, n in f.items() if isinstance(n["value"], dict) and "type" in n}
     assert {"discoverability.additional_contacts.person", "discoverability.authors.person",
-            "discoverability.sponsor_organizations", "governed_use.review_provenance_companion"} <= blocks and len(blocks) == 12
+            "discoverability.sponsor_organizations", "governed_use.review_provenance_companion"} <= blocks and len(blocks) == 14
     two = {"interoperability.related_resources.software", "interoperability.related_resources.ai_models"}  # 2026-11-27
-    assert all((f[p]["type"], f[p]["length"]) == ("list", 2 if p in two else 3) for p in blocks)  # hidden ones too
+    one = {"discoverability.contact.person", "reusability.stewardship.maintainer.person"}  # 2026-12-03 (Vedant, 1893bc1)
+    assert all((f[p]["type"], f[p]["length"]) == ("list", 2 if p in two else 1 if p in one else 3) for p in blocks)
+    assert "type" not in f["interoperability.data_structure.features"]  # 2026-12-03 (Vedant, b0a7120): one block
     assert list(f["discoverability.authors.person"]) == ["description", "visible", "type", "length", "value"]
     assert "type" not in f["discoverability.authors"] and "type" not in f["discoverability.authors.person.affiliation"]
     assert all(n["length"] == 3 for n in f.values() if not isinstance(n["value"], dict) and n.get("type") == "list")

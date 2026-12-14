@@ -53,7 +53,6 @@ exclude:
   - discoverability.dataset_type
   - discoverability.authors.ai_model
   - discoverability.authors.software
-  - interoperability.data_structure.features
   - interoperability.data_structure.splits
   - interoperability.data_structure.spatial_coverage
   - interoperability.data_structure.temporal_coverage
@@ -81,6 +80,7 @@ hidden:
   - discoverability.datacard.created_by
   - discoverability.dataset_description.tags.project       # 2026-11-06 (Vedant): mapped from identification.project
   - discoverability.dataset_description.tags.object_type   # 2026-11-27 (Vedant, 1477764): hidden, value Dataset
+  - interoperability.data_structure.features          # 2026-12-03 (Vedant, b0a7120/7c95352): added back, hidden
   - reusability.integrity                              # 2026-11-27 (Vedant, 1477764): added back, hidden; checksum_available No
   # Vedant: check whether Alexandria stores these; visible if so, removed if not (to confirm)
   - discoverability.identification.additional_ids
@@ -141,6 +141,12 @@ overrides:
   discoverability.datacard.change_log.datacard_version: {value: "1.0.0", type: string}
   discoverability.dataset_description.tags.object_type: {value: Dataset}
   reusability.integrity.checksum_available: {value: "No"}
+  # 2026-12-03 (Vedant, 1893bc1): one person, as a list of 1 entry
+  discoverability.contact.person: {list_unit: true, length: 1}
+  reusability.stewardship.maintainer.person: {list_unit: true, length: 1}
+  # 2026-12-03 (Vedant, b0a7120): features is back as one hidden block (not a list), every leaf optional
+  interoperability.data_structure.features: {list_unit: false}
+  interoperability.data_structure.features.name: {required: false}
   # 2026-11-27 (Vedant, d9c60c7): 2 entries instead of list_length
   interoperability.related_resources.software: {length: 2}
   interoperability.related_resources.ai_models: {length: 2}
