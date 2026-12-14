@@ -381,8 +381,8 @@ def create_tier1_db(db_path: str):
 def create_tier2_db(db_path: str):
     store = get_db(db_path)
     tier2_data_dict = {"local_data_path": "", "username": "", "hpc_system": "",
-                  "hpc_staging_space": "", "hpc_campaign_space": "", "user_group": "", 
-                  "access_permissions": "", "diana_endpoint": "", "contact_email": "", "using_ssh": ""}
+                "hpc_staging_space": "", "hpc_campaign_space": "", "user_group": "", 
+                "access_permissions": "", "diana_endpoint": "", "contact_email": "", "using_ssh": ""}
     store.read(tier2_data_dict, "Collection", table_name=TIER_2_TABLE)
     tier2_files_dict = {"filepaths": ""}
     store.read(tier2_files_dict, "Collection", table_name=TIER_2_FILES_TABLE)
@@ -3104,7 +3104,7 @@ elif st.session_state.screen == "tier2":
             tier2_store = get_db(tier2_db_path)
             tier2_store.read({"filepaths":list(combined_t2_files.keys())}, "Collection", TIER_2_FILES_TABLE)
             for filename, t2_file_df in combined_t2_files.items():
-                tier2_store.read(t2_file_df, "Collection", filename)
+                tier2_store.read(t2_file_df, "Collection", os.path.splitext(filename)[0])
             tier2_store.close()
 
         st.session_state.t2_uploader_version += 1
