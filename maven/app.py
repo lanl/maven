@@ -76,6 +76,7 @@ import getpass
 import socket
 import re
 import tempfile
+import duckdb
 try:
     from openai import OpenAI
 except Exception:
@@ -334,12 +335,19 @@ def create_tier1_db(db_path: str):
 
 def create_tier2_db(db_path: str):
     store = get_db(db_path)
-    tier2_data_dict = {"local_data_path": "", "username": "", "hpc_system": "",
-                  "hpc_staging_space": "", "hpc_campaign_space": "", "user_group": "", 
-                  "access_permissions": "", "diana_endpoint": "", "contact_email": "", "using_ssh": ""}
-    store.read(tier2_data_dict, "Collection", table_name=TIER_2_TABLE)
-    tier2_files_dict = {"filepaths": ""}
-    store.read(tier2_files_dict, "Collection", table_name=TIER_2_FILES_TABLE)
+    # TODO: fix dsi loading of duckdb tables with quotes
+    try:
+        tier2_data_dict = {"local_data_path": "", "username": "", "hpc_system": "",
+                    "hpc_staging_space": "", "hpc_campaign_space": "", "user_group": "", 
+                    "access_permissions": "", "diana_endpoint": "", "contact_email": "", "using_ssh": ""}
+        store.read(tier2_data_dict, "Collection", table_name=TIER_2_TABLE)
+        tier2_files_dict = {"filepaths": ""}
+        store.read(tier2_files_dict, "Collection", table_name=TIER_2_FILES_TABLE)
+    except duckdb.Error as e:
+        if type(e).__name__ == "CatalogException":
+            pass
+        else:
+            raise
     store.close()
 
 
