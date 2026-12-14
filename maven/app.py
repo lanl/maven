@@ -76,7 +76,6 @@ import getpass
 import socket
 import re
 import tempfile
-import duckdb
 try:
     from openai import OpenAI
 except Exception:
