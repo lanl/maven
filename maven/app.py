@@ -75,6 +75,8 @@ import shlex
 import getpass
 import socket
 import re
+import ast
+import sys
 import tempfile
 try:
     from openai import OpenAI
@@ -109,6 +111,7 @@ from maven.ursa_autofill import (
 
 from maven.lanl_checks import lanl_kerberos_check
 from maven.genesis_dc_agent import run_tier1_yaml
+from maven.datacard_agent import run_input_datacard
 from ursa.agents.chat_agent import ChatAgent
 try:
     from ursa.util.http import inject_truststore_into_ssl
@@ -144,8 +147,13 @@ MIGRATED_TABLE = "migrated_projects"
 DATASHEET_TABLE = "datasheet"
 FILE_POINTERS_TABLE = "metadata_file_paths"
 TIER1_YAML_TABLE = "genesis_datacard"
+USER_INPUT_DATACARD_TABLE = "user_input_datacard"
 OLD_TIER1_YAML_TABLE = "datacard_yaml"
 OLD_TIER1_MARKDOWN_TABLE = "datacard_markdown"
+
+FINDABILITY_TEMPLATE_TYPES = ["genesis", "user"]
+
+USER_TEMPLATE_TABLE = "findability_template"
 
 DATASHEET_SUFFIX = "_datasheet.pdf"
 OLD_DATACARD_SUFFIX = "_genesis_datacard_v1.2.md"
@@ -295,7 +303,7 @@ def get_master_db_name() -> str:
 def create_master_db():
     store = get_db(get_master_db_name())
     master_dict = {"project_id": "", "project_name": "", "tier1_db_path": "",
-                   "tier2_db_path": "", "has_moved": ""}
+                   "tier2_db_path": "", "has_moved": "", "findability_choice": ""}
     store.read(master_dict, "Collection", table_name=PROJECTS_TABLE)
 
     # migrate any tier 1 and tier 2 dbs that are sqlite to duckdb -- have to do this every run
@@ -394,7 +402,7 @@ def update_datasheet(qid: int, updates: Dict[str, Any]) -> None:
     store.close()
 
 
-def get_tier1_table(project_id: int, check_exists=False) -> dict | bool:
+def get_genesis_table(project_id: int, check_exists=False) -> dict | bool:
     tier1_db = get_tier1_db_path(project_id)
     store = get_db(tier1_db)
     curr_tables = store.list(True)
@@ -413,10 +421,100 @@ def get_tier1_table(project_id: int, check_exists=False) -> dict | bool:
     return tier1_dict
 
 
+def get_findability_choice(project_id: int) -> str | None:
+    store = get_db(get_master_db_name())
+    choice = store.query(f"SELECT findability_choice FROM {PROJECTS_TABLE} WHERE project_id = {project_id}", True).iloc[0, 0]
+
+    if choice is None:
+        store1 = get_db(get_tier1_db_path(project_id))
+        curr_tables = store1.list(True)
+        store1.close()
+        if TIER1_YAML_TABLE in curr_tables and USER_INPUT_DATACARD_TABLE not in curr_tables:
+            choice = "genesis"
+        elif TIER1_YAML_TABLE not in curr_tables and USER_INPUT_DATACARD_TABLE in curr_tables:
+            choice = "user"
+        elif TIER1_YAML_TABLE in curr_tables and USER_INPUT_DATACARD_TABLE in curr_tables:
+            choice = "genesis"
+        elif OLD_TIER1_YAML_TABLE in curr_tables:
+            choice = "genesis"
+
+        if choice is not None:
+            store.query(f"UPDATE {PROJECTS_TABLE} SET findability_choice = ? WHERE project_id = ?", params=[choice, project_id])
+
+    store.close()
+
+    return choice # if choice in (FINDABILITY_TEMPLATE_TYPES[0], FINDABILITY_TEMPLATE_TYPES[1]) else None
+
+
+def findability_card_exists(project_id: int) -> bool:
+    choice = get_findability_choice(project_id)
+    if choice is None:
+        return False
+    store = get_db(get_tier1_db_path(project_id))
+    curr_tables = store.list(True)
+    if choice == "genesis" and TIER1_YAML_TABLE in curr_tables:
+        return True
+    elif choice == "user" and USER_INPUT_DATACARD_TABLE in curr_tables:
+        return True
+    return False
+
+
+def get_findability_card(project_id: int) -> Dict[str, Any]:
+    choice = get_findability_choice(project_id)
+    if choice == FINDABILITY_TEMPLATE_TYPES[0]:
+        table_name = TIER1_YAML_TABLE
+    else:
+        table_name = USER_INPUT_DATACARD_TABLE
+
+    store = get_db(get_tier1_db_path(project_id))
+    if table_name not in store.list(True):
+        store.close()
+        return {}
+    values = store.get_table(table_name, collection=True).iloc[0]
+    card = values.map(lambda value: value.tolist() if isinstance(value, np.ndarray) else value).to_dict()
+    store.close()
+    return card
+
+
+def update_findability_choice(project_id: int, choice: str) -> None:
+    store = get_db(get_master_db_name())
+    store.query(f"UPDATE {PROJECTS_TABLE} SET findability_choice = ? WHERE project_id = ?", params=[choice, project_id])
+    store.close()
+
+
+def flatten_input_datacard(value: Any, prefix: str = "") -> Dict[str, Any]:
+    """Flatten an arbitrary mapping while leaving lists as editable leaf values."""
+    if not isinstance(value, dict):
+        raise ValueError("The datacard template must be a YAML or JSON object at its top level.")
+    flattened: Dict[str, Any] = {}
+    for key, child in value.items():
+        path = f"{prefix}.{key}" if prefix else str(key)
+        if isinstance(child, dict) and child:
+            flattened.update(flatten_input_datacard(child, path))
+        else:
+            flattened[path] = child
+    return flattened
+
+
+def rebuild_input_datacard(flattened: Dict[str, Any]) -> Dict[str, Any]:
+    result: Dict[str, Any] = {}
+    for path, value in flattened.items():
+        current = result
+        parts = path.split(".")
+        for part in parts[:-1]:
+            current = current.setdefault(part, {})
+        current[parts[-1]] = value
+    return result
+
+
 def delete_project(qid: int) -> None:
     tier1_path = get_tier1_db_path(qid)
     if os.path.exists(tier1_path):
         os.remove(tier1_path)
+
+    hidden_user_db = str(get_maven_dir() / f".{get_tier1_db_path(qid, True).removesuffix("_tier1.db")}.db")
+    if os.path.exists(hidden_user_db):
+        os.remove(hidden_user_db)
 
     tier2_path = get_tier2_db_path(qid)
     if os.path.exists(tier2_path):
@@ -457,7 +555,7 @@ def delete_project(qid: int) -> None:
         store.close()
 
 
-def get_tier1_fields():
+def genesis_template_items():
     datacard_dict = yaml.safe_load(GENESIS_DATACARD_BREAKDOWN_V2.read_text(encoding="utf-8"))
 
     # Reference guide str
@@ -465,12 +563,12 @@ def get_tier1_fields():
 
     # creates a dict of all flattened leaf nodes whose value is dict of required or not and visible or not
     # ex: fieldA: {required: true, visible: false, value: 'some value' or '' or []}
-    flattened_fields = flattened_tier1_fields(datacard_dict)
+    flattened_fields = flattened_genesis_fields(datacard_dict)
 
     return datacard_dict, reference_guide, flattened_fields
 
 
-def flattened_tier1_fields(yaml_dict: dict, parent_lists = False):
+def flattened_genesis_fields(yaml_dict: dict, parent_lists = False):
 
     def walk(field, path, result, parent_lists):
         children = {}
@@ -496,7 +594,7 @@ def flattened_tier1_fields(yaml_dict: dict, parent_lists = False):
     return result
 
 
-def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict):
+def complete_preset_genesis_values(datacard_dict, flattened_fields, tier1_dict):
     # first fill default values for any dataset
     for field_name, flattened_dict in flattened_fields.items():
         leaf_value = flattened_dict["value"]
@@ -554,7 +652,7 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
         tier1_dict[field_name] = new_value
 
     # now identify which parent fields are lists and make all their children lists too
-    list_parents = flattened_tier1_fields(datacard_dict, True)
+    list_parents = flattened_genesis_fields(datacard_dict, True)
     for key, value in tier1_dict.items():
         for parent_name in list_parents:
             if parent_name in key:
@@ -563,10 +661,7 @@ def complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
     return tier1_dict
 
 
-def complete_optional_fields(flattened_yaml_dict: dict[str, str], 
-                             hpc_move = False,
-                             hpc_campaign_path = None,
-                             hpc_name = None):
+def complete_optional_genesis_fields(flattened_yaml_dict: dict[str, str], hpc_move = False, hpc_campaign_path = None, hpc_name = None):
     dataset_specific_values = {
         "governed_use.compliance.doe_data_management_plan": "",
         "governed_use.compliance.osti_elink2_metadata_compliant": "",
@@ -645,8 +740,10 @@ def parse_uploaded_context_files(uploaded_files) -> str:
     combined = []
 
     for uploaded_file in uploaded_files:
-        suffix = Path(uploaded_file["name"] if is_remote else uploaded_file.name).suffix.lower()
-        context_file = uploaded_file["path"] if is_remote else uploaded_file
+        remote_file = isinstance(uploaded_file, dict)
+        filename = uploaded_file["name"] if remote_file else uploaded_file.name
+        suffix = Path(filename).suffix.lower()
+        context_file = uploaded_file["path"] if remote_file else uploaded_file
 
         try:
             if suffix == ".pdf":
@@ -654,7 +751,8 @@ def parse_uploaded_context_files(uploaded_files) -> str:
             elif suffix == ".docx":
                 text = extract_text_from_docx(context_file)
             elif suffix in [".md", ".txt"]:
-                text = context_file.getvalue().decode("utf-8")
+                text = (Path(context_file).read_text(encoding="utf-8") if remote_file
+                        else context_file.getvalue().decode("utf-8"))
             elif suffix == ".pptx":
                 text = extract_text_from_pptx(context_file)
             else:
@@ -662,10 +760,10 @@ def parse_uploaded_context_files(uploaded_files) -> str:
 
             if text.strip():
                 combined.append(
-                    f'\n\n--- Uploaded file: {uploaded_file["name"] if is_remote else uploaded_file.name} ---\n\n{text}')
+                    f'\n\n--- Uploaded file: {filename} ---\n\n{text}')
 
         except Exception as e:
-            st.warning(f'Could not parse {uploaded_file["name"] if is_remote else uploaded_file.name}: {e}')
+            st.warning(f'Could not parse {filename}: {e}')
 
     return "\n".join(combined).strip()
 
@@ -700,7 +798,7 @@ def parse_uploaded_t2_files(uploaded_files) -> dict:
     return combined
 
 
-def generate_datasheet_pdf(df: pd.DataFrame, output_pdf: str):
+def save_datasheet_pdf(df: pd.DataFrame, output_pdf: str):
     row = df.iloc[0]
 
     doc = SimpleDocTemplate(output_pdf, pagesize=letter)
@@ -788,15 +886,15 @@ LeafListDumper.add_representer(
     ),
 )
 
-def generate_tier1_datacard(qid: int, output_file: str, hpc_name = None, hpc_campaign_path = None):
-    flattened_fields_dict = get_tier1_table(qid)
+def save_genesis_datacard(qid: int, output_file: str, hpc_name = None, hpc_campaign_path = None):
+    flattened_fields_dict = get_genesis_table(qid)
 
     if hpc_name is not None:
-        flattened_fields_dict = complete_optional_fields(flattened_fields_dict, True, hpc_name, hpc_campaign_path)
+        flattened_fields_dict = complete_optional_genesis_fields(flattened_fields_dict, True, hpc_name, hpc_campaign_path)
 
     # reformat leaf nodes that are in parent list
-    datacard_dict, _, _ = get_tier1_fields()
-    list_parents = flattened_tier1_fields(datacard_dict, True)
+    datacard_dict, _, _ = genesis_template_items()
+    list_parents = flattened_genesis_fields(datacard_dict, True)
     for original_key in list(flattened_fields_dict.keys()):
         for parent_name in list_parents:
             if parent_name in original_key:
@@ -1751,7 +1849,8 @@ def confirm_duplicate_project(qid: int):
         curr_proj_id = 1 if df.empty else int(df.iloc[0, 0]) + 1
 
         master_dict = {"project_id": curr_proj_id, "project_name": new_full_title,
-                        "tier1_db_path": new_tier1_name, "tier2_db_path": new_tier2_name, "has_moved": "no"}
+                        "tier1_db_path": new_tier1_name, "tier2_db_path": new_tier2_name, "has_moved": "no",
+                        "findability_choice": get_findability_choice(qid)}
         master_store.read(master_dict, "Collection", table_name=PROJECTS_TABLE)
         master_store.close()
 
@@ -1767,7 +1866,37 @@ def confirm_duplicate_project(qid: int):
         st.rerun()
 
 
-def generate_tier1_yaml(datasheet_df, datacard_dict, reference_guide, flattened_fields, old_tier1_dict=None, incomplete_message=""):
+@st.dialog("Run Findability Metadata Agent Again", width="medium", dismissible=False)
+def confirm_update_user_datacard(qid):
+    st.subheader("Do you want to re-run the findability metadata agent with the updated user datacard info?")
+
+    yes_col, no_col = st.columns(2)
+    with yes_col:
+        yes_btn = st.button("Yes", key="yes_rerun_agent", type="primary", width="stretch")
+
+    with no_col:
+        no_btn = st.button("No", key="no_rerun_agent", width="stretch")
+
+    if yes_btn or no_btn:
+        if yes_btn:
+            store = get_db(get_tier1_db_path(qid))
+            old_table_name = f"{USER_INPUT_DATACARD_TABLE}_old"
+            num_user_input_tbls = sum(USER_INPUT_DATACARD_TABLE in tbl for tbl in store.list(True))
+            old_table_name += f"_{num_user_input_tbls-1}" if num_user_input_tbls > 1 else ""
+
+            store.query(f"ALTER TABLE {USER_INPUT_DATACARD_TABLE} RENAME TO {old_table_name}")
+            old_df = store.get_table(old_table_name, True, True)
+            old_df.iloc[0, 1:] = None
+            store.update(old_df)
+            store.close()
+
+        st.session_state.screen = "tier1"
+        st.session_state._scroll_to_top = True
+        st.rerun()
+
+
+
+def generate_genesis_dc_table(datasheet_df, datacard_dict, reference_guide, flattened_fields, old_tier1_dict=None, incomplete_message=""):
     args = (CHAT_AGENT, datasheet_df, ALL_QUESTIONS, datacard_dict, reference_guide, flattened_fields)
     if old_tier1_dict is not None:
         args = (*args, old_tier1_dict)
@@ -1798,7 +1927,127 @@ def generate_tier1_yaml(datasheet_df, datacard_dict, reference_guide, flattened_
         st.error(f"AI model returned incomplete output for datacard {incomplete_message}. Refresh page or select a different model and try again.")
         st.stop()
 
-    return complete_preset_datacard_values(datacard_dict, flattened_fields, tier1_dict)
+    return complete_preset_genesis_values(datacard_dict, flattened_fields, tier1_dict)
+
+
+def generate_user_dc_table(datasheet_df, template_table_dict):
+    """Complete a user-provided card without relying on Genesis field metadata."""
+    template = ast.literal_eval(template_table_dict["template"])
+    reference_text = template_table_dict["reference"]
+    agent_info = template_table_dict["agent_info"]
+    with st.spinner("Populating uploaded Findability Metadata template. May take a few minutes..."):
+        ai_model_error_msg = None
+        try:
+            tier1_dict = run_input_datacard(CHAT_AGENT, datasheet_df, ALL_QUESTIONS, flatten_input_datacard(template), reference_text, agent_info)
+        except Exception as e:
+            ai_model_error_msg = str(e)
+
+    if ai_model_error_msg is not None:
+        if "connection error" in ai_model_error_msg.lower():
+            st.error("Cannot access AI Model. Ensure you are on the correct network.")
+        else:
+            st.error("Error connecting to AI Model:")
+            st.exception(ai_model_error_msg)
+        st.stop()
+    if tier1_dict is None or tier1_dict == {}:
+        st.error("The AI model returned an empty response. Try a different model or verify your API key and connection.")
+        st.stop()
+    if not isinstance(tier1_dict, dict):
+        st.error("Unexpected response from AI model. Try a different model or verify your API key and connection.")
+        st.stop()
+    flattened_template = flatten_input_datacard(template)
+
+    # Empty answers keep meaningful defaults supplied in the user's template.
+    return {
+        field: tier1_dict[field] if field in tier1_dict and tier1_dict[field] not in (None, "") else (val if not isinstance(val, (dict, list)) else "")
+        for field, val in flattened_template.items()
+    }
+
+
+def parse_uploaded_datacard_template(uploaded_file) -> Dict[str, Any]:
+    filename = uploaded_file.name.lower()
+    try:
+        raw_text = uploaded_file.getvalue().decode("utf-8")
+        template = json.loads(raw_text) if filename.endswith(".json") else yaml.safe_load(raw_text)
+    except (UnicodeDecodeError, json.JSONDecodeError, yaml.YAMLError) as exc:
+        raise ValueError(f"Could not read the template: {exc}") from exc
+    flattened_template = flatten_input_datacard(template)  # validates the top-level shape
+    if not flattened_template:
+        raise ValueError("The datacard template must contain at least one field.")
+    return template
+
+
+def input_datacard_filename(filename: str, extension: str) -> str:
+    """Use a local filename with the same extension as the uploaded template."""
+    filename = filename.strip()
+    if not filename or filename in (".", "..") or "/" in filename or "\\" in filename:
+        raise ValueError("Enter an output filename without a folder path.")
+    if extension not in (".yaml", ".yml", ".json"):
+        raise ValueError("Upload a YAML or JSON template.")
+    return str(Path(filename).with_suffix(extension))
+
+
+def serialize_input_datacard(card: Dict[str, Any], extension: str) -> str:
+    if extension == ".json":
+        return json.dumps(card, indent=2, ensure_ascii=False) + "\n"
+    return yaml.safe_dump(card, sort_keys=False)
+
+
+def save_user_input_datacard(qid: int, card: Dict[str, Any], template_dict: Dict[str, Any]) -> None:
+    store = get_db(get_tier1_db_path(qid))
+    if USER_INPUT_DATACARD_TABLE in store.list(True):
+        query = (f'UPDATE {USER_INPUT_DATACARD_TABLE} SET ' + ", ".join(f'"{k}" = ?' for k in card))
+        store.query(query, params=list(card.values()))
+    else:
+        store.read(card, "Collection", table_name=USER_INPUT_DATACARD_TABLE)
+    store.close()
+
+    output_path = get_maven_dir() / (template_dict["output_filename"]+template_dict["extension"])
+    output_path.write_text(serialize_input_datacard(rebuild_input_datacard(card), template_dict["extension"]), encoding="utf-8")
+
+
+def render_user_input_datacard_form(qid: int, card: Dict[str, Any]) -> None:
+    store = get_db(str(get_maven_dir() / f".{get_tier1_db_path(qid, True).removesuffix("_tier1.db")}.db"))
+    template_dict = store.get_table(USER_TEMPLATE_TABLE, True).iloc[0].to_dict()
+    store.close()
+
+    is_json = template_dict["extension"] == ".json"
+    format_name = "JSON" if is_json else "YAML"
+    editor_key = f"user_input_datacard_editor_{qid}"
+    if editor_key not in st.session_state:
+        st.session_state[editor_key] = serialize_input_datacard(rebuild_input_datacard(card), template_dict["extension"])
+
+    st.write(f"#### Review and edit the uploaded template. Save it as valid {format_name} before continuing.")
+    st.caption(f"Output file: **{template_dict['output_filename'] + template_dict['extension']}**")
+    with st.form(f"user_input_datacard_form_{qid}"):
+        st.text_area("Findability metadata", height=700, key=editor_key)
+        save_col, next_col = st.columns(2)
+        with save_col:
+            save_clicked = st.form_submit_button("Save Metadata", width="stretch")
+        with next_col:
+            next_clicked = st.form_submit_button("Continue to Usability/AI-Ready Metadata ➡", type="primary", width="stretch")
+
+    if not (save_clicked or next_clicked):
+        return
+
+    try:
+        updated = (json.loads(st.session_state[editor_key]) if is_json
+                   else yaml.safe_load(st.session_state[editor_key]))
+        flattened = flatten_input_datacard(updated)
+    except (ValueError, yaml.YAMLError) as exc:
+        st.error(f"The datacard must be valid {format_name}: {exc}")
+        return
+    if set(flattened) != set(card):
+        st.error("The uploaded template's field names cannot be changed on this screen.")
+        return
+
+    save_user_input_datacard(qid, flattened, template_dict)
+    if next_clicked:
+        st.session_state.screen = "tier2"
+        st.session_state.section_idx = 0
+        st.session_state._scroll_to_top = True
+        st.rerun()
+    st.success("Findability Metadata Saved.")
 
 
 def highlight_invalid_field(field_type, label, options, parent_num):
@@ -1911,7 +2160,7 @@ def render_leaf_input(qid, field_dict, widget_key, value, parent_num=None):
 
 
 @st.fragment
-def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
+def render_genesis_datacard(qid, tier1_dict, datacard_dict, flattened_fields):
     st.markdown(
     """
     <input autofocus style= "position: absolute; top: 0; left: 0; width: 0px;
@@ -2104,7 +2353,7 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
                     mapped_field_name = field_val_dict["mapping"]
                     updated_values[field_name] = updated_values[mapped_field_name]
             
-            updated_values = complete_optional_fields(updated_values)
+            updated_values = complete_optional_genesis_fields(updated_values)
 
             tier1_db = get_tier1_db_path(qid)
             store = get_db(tier1_db)
@@ -2118,7 +2367,7 @@ def render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields):
             store.close()
 
             datacard_name = to_snake_case(long_proj_name) + DATACARD_SUFFIX
-            generate_tier1_datacard(qid, str(get_maven_dir() / datacard_name))
+            save_genesis_datacard(qid, str(get_maven_dir() / datacard_name))
 
             if next_clicked:
                 st.session_state.screen = "tier2"
@@ -2489,28 +2738,48 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
         all_data = get_datasheet(qid)
         if any(not section_complete(idx, all_data)[0] for idx in SECTION_BY_IDX):
             is_metadata_btn_disabled = True
-        # else:
-        #     qid = int(st.session_state.active_qid)
-        #     if not get_tier1_table(qid, check_exists=True):
-        #         is_metadata_btn_disabled = True
+
+    project_findability_choice = False
+
+    if st.session_state.active_qid is not None:
+        store1 = get_db(get_master_db_name())
+        proj_df = store1.get_table(PROJECTS_TABLE, True)
+        choice = proj_df.loc[proj_df["project_id"].astype(str).eq(str(qid)),"findability_choice"].iloc[0]
+        if not pd.isna(choice):
+            project_findability_choice = True
+        
 
     other_metadata_disabled = False
-    if st.session_state.active_qid is None or is_metadata_btn_disabled or not get_tier1_table(st.session_state.active_qid, check_exists=True):
+    if st.session_state.active_qid is None or is_metadata_btn_disabled or not findability_card_exists(st.session_state.active_qid):
         other_metadata_disabled = True
     else:
-        tier1_dict_test = get_tier1_table(qid)
-        _, _, flattened_fields = get_tier1_fields()
+        if get_findability_choice(qid) == FINDABILITY_TEMPLATE_TYPES[0]:
+            tier1_dict_test = get_findability_card(qid)
+            _, _, flattened_fields = genesis_template_items()
+            for field, val in tier1_dict_test.items():
+                # Only Genesis declares required and visible fields in code.
+                if flattened_fields[field]["required"] and flattened_fields[field]["visible"]:
+                    if val is None or val == "" or (isinstance(val, list) and not any(x is not None and x != "" for x in val)):
+                        other_metadata_disabled = True
+                        break
 
-        for field, val in tier1_dict_test.items():
-            # only do check on visible and required fields
-            if flattened_fields[field]["required"] and flattened_fields[field]["visible"]:
-                if val is None or val == "" or (isinstance(val, list) and not any(x is not None and x != "" for x in val)):
-                    other_metadata_disabled = True
-                    break
+    if st.sidebar.button("Findability Template Choice", disabled=is_metadata_btn_disabled, width="stretch",
+                         help="First fill out datasheet sections" if is_metadata_btn_disabled else ""):
+        st.session_state.screen = "findability_template_choice"
+        st.session_state.section_idx = 0
+        st.session_state._scroll_to_top = True
+        st.session_state.invalid_fields = []
+        st.rerun()
+
+    t1_button_help = ""
+    if is_metadata_btn_disabled:
+        t1_button_help = "First fill out datasheet sections"
+    elif not project_findability_choice:
+        t1_button_help = "First select a findability template"
 
     t1_btn_prefix = "" if is_metadata_btn_disabled or other_metadata_disabled else "✅ "
-    if st.sidebar.button(f"{t1_btn_prefix}Findability Metadata", disabled=is_metadata_btn_disabled, width="stretch",
-                        help="First fill out datasheet sections" if is_metadata_btn_disabled else ""):
+    if st.sidebar.button(f"{t1_btn_prefix}Findability Metadata", disabled=not project_findability_choice, width="stretch",
+                        help=t1_button_help):
         st.session_state.screen = "tier1"
         st.session_state.section_idx = 0
         st.session_state._scroll_to_top = True
@@ -2535,8 +2804,10 @@ if st.session_state.active_qid is not None or st.session_state.draft_mode:
 
     st.sidebar.space()
 
-    if st.sidebar.button("Data Movement", disabled=other_metadata_disabled, width="stretch",
-                        help="First fill out datasheet and findability metadata" if other_metadata_disabled else ""):
+    data_movement_disabled = (other_metadata_disabled or st.session_state.active_qid is None
+                              or not get_genesis_table(st.session_state.active_qid, check_exists=True))
+    if st.sidebar.button("Data Movement", disabled=data_movement_disabled, width="stretch",
+                        help="Complete the datasheet and Genesis Findability Metadata first" if data_movement_disabled else ""):
         st.session_state.screen = "hpc_move"
         st.session_state.section_idx = 0
         st.session_state._scroll_to_top = True
@@ -2611,8 +2882,12 @@ if st.session_state.screen == "datasheet":
                                 st.session_state.section_idx = 0
 
                             if os.path.exists(get_tier2_db_path(qid)): # if t2 db exists, go to that screen
-                                st.session_state.screen = "tier2"
-                            elif get_tier1_table(qid, check_exists=True): # if t1 table exists, go to that screen
+                                store = get_db(get_tier2_db_path(qid))
+                                if TIER_2_TABLE in store.list(True) and not store.get_table(TIER_2_TABLE, True).empty:
+                                    st.session_state.screen = "hpc_move"
+                                else:
+                                    st.session_state.screen = "tier2"
+                            elif findability_card_exists(qid): # if a selected Findability card exists, go to that screen
                                 st.session_state.screen = "tier1"
                             else: # else default to datasheet screens
                                 st.session_state.screen = "datasheet"
@@ -2890,26 +3165,158 @@ if st.session_state.screen == "datasheet":
                     st.session_state.screen = "datasheet"
                     st.rerun()
 
-                # go to tier 1 screen
+                # Choose a template before any Findability-Metadata agent call.
                 else:
                     full_name = to_snake_case(datasheet_df["project_name"].iloc[0].strip()) + DATASHEET_SUFFIX
-                    generate_datasheet_pdf(datasheet_df, str(get_maven_dir() / full_name))
-
-                    if not get_tier1_table(qid, check_exists=True): # run ai agent
-                        datacard_dict, reference_guide, flattened_fields = get_tier1_fields()
-                        tier1_dict = generate_tier1_yaml(datasheet_df, datacard_dict, reference_guide, flattened_fields,
-                                                             incomplete_message=" generation")
-                        
-                        store = get_db(get_tier1_db_path(qid))
-                        store.read(tier1_dict, "Collection", table_name=TIER1_YAML_TABLE)
-                        store.close()
-
-                    st.session_state.screen = "tier1"
+                    save_datasheet_pdf(datasheet_df, str(get_maven_dir() / full_name))
+                    st.session_state.screen = "findability_template_choice"
                     st.session_state.section_idx = 0
                     st.session_state._scroll_to_top = True
                     st.session_state.local_to_staging_moved = False
                     st.session_state.staging_to_campaign_moved = False
                     st.rerun()
+
+
+# -----------------------------
+# FINDABILITY TEMPLATE CHOICE
+# -----------------------------
+elif st.session_state.screen == "findability_template_choice":
+    if st.session_state.active_qid is None:
+        st.error("No project selected for choosing a Findability template. Choose a project on the Home Screen.")
+        st.stop()
+
+    st.title("Findability Template Choice")
+    st.write("Choose the template MAVEN should use to generate Findability Metadata.")
+    saved = get_findability_choice(qid)
+    kind = st.radio(
+        "Template type",
+        options=FINDABILITY_TEMPLATE_TYPES,
+        index=FINDABILITY_TEMPLATE_TYPES.index(saved) if saved in FINDABILITY_TEMPLATE_TYPES else 0,
+        key=f"findability_choice_{qid}",
+        format_func=lambda value: "Genesis datacard" if value == FINDABILITY_TEMPLATE_TYPES[0] else "Upload my own datacard",
+    )
+
+    if kind == FINDABILITY_TEMPLATE_TYPES[0]:
+        st.info("MAVEN will generate the standard Genesis v2.0 datacard.")
+        if st.button("Use Genesis Datacard ➡", type="primary", width="stretch"):
+            update_findability_choice(qid, kind)
+            st.session_state.screen = "tier1"
+            st.session_state._scroll_to_top = True
+            st.rerun()
+        st.stop()
+
+    
+    hidden_user_db = str(get_maven_dir() / f".{get_tier1_db_path(qid, True).removesuffix("_tier1.db")}.db")
+    if os.path.exists(hidden_user_db):
+        st.info("Your uploaded template and reference guide are saved. Continue with them or upload replacements below.")
+
+        store = get_db(hidden_user_db)
+        temp_table = store.get_table(USER_TEMPLATE_TABLE, True).iloc[0].to_dict()
+        store.close()
+
+        prev_temp_file = temp_table["template_name"]
+        prev_template = ast.literal_eval(temp_table["template"])
+        prev_ref_files = temp_table["reference_filenames"]
+        prev_ref = temp_table["reference"]
+        prev_filename = temp_table["output_filename"]
+        prev_extension = temp_table["extension"]
+        prev_agent_info = temp_table["agent_info"]
+    else:
+        prev_temp_file = None
+        prev_template = None
+        prev_ref_files = None
+        prev_ref = None
+        prev_filename = None
+        prev_extension = "..."
+        prev_agent_info = None
+
+    st.write("Upload a YAML or JSON datacard template")
+    if prev_temp_file is not None:
+        st.info(f"Previously uploaded template: {prev_temp_file}")
+    template_file = st.file_uploader("Enter", type=["yaml", "yml", "json"], key=f"findability_template_upload_{qid}",
+                                     label_visibility="collapsed")
+
+    st.write("Upload the template's reference file(s)")
+    if prev_ref_files is not None:
+        st.info(f"Previously uploaded reference file(s): {",".join(prev_ref_files)}")
+    reference_files = st.file_uploader("Enter", type=["pdf", "docx", "md", "txt", "pptx"], accept_multiple_files=True, 
+                                        key=f"findability_reference_upload_{qid}", label_visibility="collapsed")
+
+    file_col, ext_col = st.columns([8, 1])
+    with file_col:
+        st.write("Output datacard filename")
+        output_filename = st.text_input("Enter", value=prev_filename if prev_filename is not None else "", 
+                                        key=f"output_filename_{qid}", label_visibility="collapsed")
+    with ext_col:
+        st.write("Extension")
+        extension = Path(template_file.name).suffix.lower() if template_file else prev_extension
+        st.write(f"##### {extension}")
+
+    st.write("Instructions for the agent")
+
+    default_agent_info = dedent("""
+    Use only information supported by the datasheet, reference guide, and
+    additional instructions.  Fill fields when evidence is available; do not
+    invent facts.  Preserve a non-empty template value when the context does not
+    justify replacing it.
+
+    Return a valid JSON object with exactly the same dotted keys as the flattened
+    template.  Values must be JSON-compatible and retain the natural type of the
+    template field (strings, numbers, booleans, lists, or null).  Do not include
+    markdown, explanations, or keys that are not in the template.
+    """).replace("\n", "", 1)
+
+    st.caption("Briefly describe the dataset and how the agent should use this template.")
+    agent_details = st.text_area("Enter", value=prev_agent_info if prev_agent_info is not None and prev_agent_info.strip() else default_agent_info,
+                                 height=400, key=f"agent_details_{qid}", label_visibility="collapsed")
+
+    if st.button("Use Uploaded Template ➡", type="primary", width="stretch"):
+        if ((template_file is None and not prev_temp_file) or (reference_files is None and not not prev_ref_files)
+                or not output_filename.strip() or not agent_details.strip()):
+            st.error("Upload a template and reference file(s). Then enter an output file name and instructions for the agent")
+            st.stop()
+        if output_filename.strip() in (".", "..") or "/" in output_filename.strip() or "\\" in output_filename.strip():
+            st.error("Enter an output filename without a folder path")
+            st.stop()
+        if extension not in (".yaml", ".yml", ".json"):
+            st.error("Upload a YAML or JSON template.")
+            st.stop()
+
+        template_name = Path(template_file.name) if template_file else prev_temp_file
+        template = parse_uploaded_datacard_template(template_file) if template_file else prev_template
+        ref_list = [Path(f.name) for f in reference_files] if reference_files else prev_ref_files
+        reference_text = parse_uploaded_context_files(reference_files) if reference_files else prev_ref
+
+        if not reference_text:
+            st.error("MAVEN could not extract text from the reference guide.")
+            st.stop()
+
+        user_template_dict = {"template_name": template_name, "template": f"{template}",
+                 "reference_filenames": ref_list,
+                 "reference": reference_text, "output_filename": output_filename.strip(),
+                 "extension": extension, "agent_info": agent_details.strip()}
+
+        updated_data = False
+        if os.path.exists(hidden_user_db):
+            if prev_temp_file != template_name or prev_template != template or prev_ref_files != ref_list or prev_ref != reference_text or \
+            prev_filename != output_filename.strip() or prev_extension != extension or prev_agent_info != agent_details.strip():
+                store = get_db(hidden_user_db)
+                query = (f'UPDATE {USER_TEMPLATE_TABLE} SET ' + ", ".join(f'"{k}" = ?' for k in user_template_dict))
+                store.query(query, params=list(user_template_dict.values()))
+                updated_data = True
+        else:
+            store = get_db(hidden_user_db)
+            store.read(user_template_dict, "Collection", USER_TEMPLATE_TABLE)
+        store.close()
+
+        update_findability_choice(qid, kind)
+        st.session_state.pop(f"user_input_datacard_editor_{qid}", None)
+        if updated_data:
+            confirm_update_user_datacard(qid)
+        else:
+            st.session_state.screen = "tier1"
+            st.session_state._scroll_to_top = True
+            st.rerun()
 
 
 # -----------------------------
@@ -2921,20 +3328,24 @@ elif st.session_state.screen == "tier1":
         st.stop()
 
     qid = int(st.session_state.active_qid)
-    datacard_dict, reference_guide, flattened_fields = get_tier1_fields()
-    tier1_dict = get_tier1_table(qid)
+    if get_findability_choice(qid) is None and not findability_card_exists(qid):
+        st.session_state.screen = "findability_template_choice"
+        st.rerun()
+
+    template_choice = get_findability_choice(qid)
+    tier1_dict = get_findability_card(qid)
     datasheet_df = get_datasheet(qid, df_return=True)
 
-    st.title("Findability Metadata")
+    st.title(f"Findability Metadata - {template_choice.capitalize()}")
 
-    needs_tier1 = not tier1_dict
+    needs_tier1 = not findability_card_exists(qid)
 
     store1 = get_db(get_tier1_db_path(qid))
-    needs_tier1_migration = False
+    needs_genesis_migration = False
     # if old datacard tbl is not empty, then project was using v1.2 card. must migrate to v2.0 (current) card
-    if OLD_TIER1_YAML_TABLE in store1.list(True):
+    if template_choice == FINDABILITY_TEMPLATE_TYPES[0] and OLD_TIER1_YAML_TABLE in store1.list(True):
         tier1_dict = store1.get_table(OLD_TIER1_YAML_TABLE, True).iloc[0].to_dict()
-        needs_tier1_migration = True
+        needs_genesis_migration = True
     store1.close()
 
     if needs_tier1 and datasheet_df.empty:
@@ -2946,39 +3357,49 @@ elif st.session_state.screen == "tier1":
         st.session_state.staging_to_campaign_moved = False
         st.rerun()
 
-    if needs_tier1 or needs_tier1_migration:
+    if needs_tier1 or needs_genesis_migration:
         ready_key = f"tier1_generation_ready_{qid}"
 
         if not st.session_state.get(ready_key, False):
             start_tier1_generation(qid)
             st.stop()
-
-        # Consume the flag before starting generation.
         del st.session_state[ready_key]
-        tier1_dict_new = generate_tier1_yaml(datasheet_df, datacard_dict, reference_guide, flattened_fields,
-                                             old_tier1_dict=tier1_dict if needs_tier1_migration else None,
-                                             incomplete_message=" update" if needs_tier1_migration else " generation")
 
-        store = get_db(get_tier1_db_path(qid))
-        if needs_tier1_migration:
-            for table_name in (OLD_TIER1_YAML_TABLE, OLD_TIER1_MARKDOWN_TABLE):
-                if table_name not in store.list(True):
-                    continue
-                old_table_name = f"{table_name}_old"
-                store.query(f"ALTER TABLE {table_name} RENAME TO {old_table_name}")
-                
-                old_df = store.get_table(old_table_name, True, True)
-                old_df.iloc[0, 1:] = None
-                store.update(old_df)
-
-        store.read(tier1_dict_new, "Collection", table_name=TIER1_YAML_TABLE)
-        store.close()
+        if template_choice == FINDABILITY_TEMPLATE_TYPES[1]:
+            store = get_db(str(get_maven_dir() / f".{get_tier1_db_path(qid, True).removesuffix("_tier1.db")}.db"))
+            user_temp_dict = store.get_table(USER_TEMPLATE_TABLE, True).iloc[0].to_dict()
+            store.close()
+            tier1_dict_new = generate_user_dc_table(datasheet_df, user_temp_dict)
+            save_user_input_datacard(qid, tier1_dict_new, user_temp_dict)
+        else:
+            datacard_dict, reference_guide, flattened_fields = genesis_template_items()
+            tier1_dict_new = generate_genesis_dc_table(
+                datasheet_df, datacard_dict, reference_guide, flattened_fields,
+                old_tier1_dict=tier1_dict if needs_genesis_migration else None,
+                incomplete_message=" update" if needs_genesis_migration else " generation",
+            )
+            store = get_db(get_tier1_db_path(qid))
+            if needs_genesis_migration:
+                curr_tables = store.list(True)
+                for table_name in (OLD_TIER1_YAML_TABLE, OLD_TIER1_MARKDOWN_TABLE):
+                    if table_name not in curr_tables:
+                        continue
+                    old_table_name = f"{table_name}_old"
+                    store.query(f"ALTER TABLE {table_name} RENAME TO {old_table_name}")
+                    old_df = store.get_table(old_table_name, True, True)
+                    old_df.iloc[0, 1:] = None
+                    store.update(old_df)
+            store.read(tier1_dict_new, "Collection", table_name=TIER1_YAML_TABLE)
+            store.close()
         st.rerun()
 
-    # st.subheader("Click the Save or Continue button at the bottom of the screen to apply any changes")
-    st.write("#### Review model-generated answers for correctness. Required fields are marked with an asterisk (*).")
-    st.write("#### If you make changes, click the *Save* button to apply them. Click *Continue* to move to the next screen.")
-    render_tier1_yaml_form(qid, tier1_dict, datacard_dict, flattened_fields)
+    if template_choice == FINDABILITY_TEMPLATE_TYPES[1]:
+        render_user_input_datacard_form(qid, tier1_dict)
+    else:
+        datacard_dict, _, flattened_fields = genesis_template_items()
+        st.write("#### Review model-generated answers for correctness. Required fields are marked with an asterisk (*).")
+        st.write("#### If you make changes, click the *Save* button to apply them. Click *Continue* to move to the next screen.")
+        render_genesis_datacard(qid, tier1_dict, datacard_dict, flattened_fields)
 
 
 # -----------------------------
@@ -3022,7 +3443,9 @@ elif st.session_state.screen == "tier2":
         submitted = st.button("Save Usability/AI-Ready Metadata", key=f"save_tier2_{qid}", width="stretch")
     with next_col:
         next_clicked = st.button("Save and Continue to HPC Move ➡", key=f"next_tier2_{qid}", 
-                                             width="stretch", type="primary")
+                                             width="stretch", type="primary",
+                                             disabled=not get_genesis_table(qid, check_exists=True),
+                                             help="Generate a Genesis datacard before moving data.")
 
     if submitted or next_clicked:
         combined_t2_files = parse_uploaded_t2_files(t2_uploaded_files)
@@ -3059,6 +3482,9 @@ elif st.session_state.screen == "hpc_move":
         st.stop()
 
     qid = int(st.session_state.active_qid)
+    if not get_genesis_table(qid, check_exists=True):
+        st.info("Generate a Genesis datacard before moving data.")
+        st.stop()
     tier2_db_path = get_tier2_db_path(qid)
     create_tier2_db(tier2_db_path)
 
@@ -3703,8 +4129,8 @@ elif st.session_state.screen == "hpc_move":
                 new_datasheet_loc = os.path.join(local_data, full_name)
                 new_tier1_dc_loc = os.path.join(local_data, full_genesis_dc_name)
                 data_folder_name = Path(local_data).name
-            generate_datasheet_pdf(datasheet_df, new_datasheet_loc)
-            generate_tier1_datacard(qid, new_tier1_dc_loc, hpc_name, posixpath.join(hpc_campaign, proj_name, data_folder_name))
+            save_datasheet_pdf(datasheet_df, new_datasheet_loc)
+            save_genesis_datacard(qid, new_tier1_dc_loc, hpc_name, posixpath.join(hpc_campaign, proj_name, data_folder_name))
 
             datasheet_campaign_path = posixpath.join(hpc_campaign, proj_name, data_folder_name, full_name)
             datacard_campaign_path = posixpath.join(hpc_campaign, proj_name, data_folder_name, full_genesis_dc_name)
