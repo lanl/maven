@@ -7,6 +7,7 @@ No Streamlit dependencies.
 """
 
 import os
+import posixpath
 import shutil
 import subprocess
 import shlex
@@ -37,8 +38,11 @@ from maven.core.database import (
     update_datasheet,
     get_datasheet,
     get_master_db_name,
+    to_snake_case,
 )
+from maven.core.datasheet import generate_datasheet_pdf
 from maven.core.models import HPCConfig, HPCMoveResult
+from maven.core.tier1_extraction import write_tier1_datacard
 from maven.core.validation import validate_ssh_keys_configured
 
 
@@ -239,8 +243,6 @@ def move_to_hpc(
     safe_db_copy(t2_db_name, temp_t2_db_name, unload_before=True)
 
     # Generate datasheet PDF and datacard
-    from maven.app import generate_datasheet_pdf, generate_tier1_datacard, to_snake_case
-
     datasheet_df = get_datasheet(project_id, df_return=True)
     full_name = to_snake_case(datasheet_df["project_name"].iloc[0].strip()) + DATASHEET_SUFFIX
     full_genesis_dc_name = to_snake_case(datasheet_df["project_name"].iloc[0].strip()) + DATACARD_SUFFIX
@@ -259,13 +261,16 @@ def move_to_hpc(
         data_folder_name = Path(local_data).name
 
     generate_datasheet_pdf(datasheet_df, new_datasheet_loc)
-    campaign_data_path = config.hpc_system + ":" + os.path.join(config.hpc_campaign, proj_name, data_folder_name)
-    generate_tier1_datacard(project_id, new_tier1_dc_loc, campaign_data_path)
+    write_tier1_datacard(
+        project_id, new_tier1_dc_loc,
+        hpc_name=config.hpc_system,
+        hpc_campaign_path=posixpath.join(config.hpc_campaign, proj_name, data_folder_name),
+    )
 
     # Update file pointers in tier1 db
-    datasheet_campaign_path = os.path.join(config.hpc_campaign, proj_name, data_folder_name, full_name)
-    datacard_campaign_path = os.path.join(config.hpc_campaign, proj_name, data_folder_name, full_genesis_dc_name)
-    t2_db_campaign_path = os.path.join(config.hpc_campaign, proj_name, temp_t2_db_name)
+    datasheet_campaign_path = posixpath.join(config.hpc_campaign, proj_name, data_folder_name, full_name)
+    datacard_campaign_path = posixpath.join(config.hpc_campaign, proj_name, data_folder_name, full_genesis_dc_name)
+    t2_db_campaign_path = posixpath.join(config.hpc_campaign, proj_name, temp_t2_db_name)
 
     t1_store = get_db(t1_db_name)
     if FILE_POINTERS_TABLE in t1_store.list(True):
@@ -283,11 +288,11 @@ def move_to_hpc(
     t1_store.close()
 
     # Prepare DIANA federation endpoint entry
-    fed_line = f"HPC,{config.hpc_system},{os.path.join(config.hpc_campaign, proj_name, t1_db_name)},data,{config.username},{config.contact_email or ''},{datetime.now(UTC).time()}"
+    fed_line = f"HPC,{config.hpc_system},{posixpath.join(config.hpc_campaign, proj_name, t1_db_name)},data,{config.username},{config.contact_email or ''},{datetime.now(UTC).time()}"
 
     result = HPCMoveResult(
         success=False,
-        campaign_path=os.path.join(config.hpc_campaign, proj_name)
+        campaign_path=posixpath.join(config.hpc_campaign, proj_name)
     )
 
     # Start heartbeat to prevent SSH timeout during long operations
@@ -367,7 +372,7 @@ def _move_staging_to_campaign(
     else:
         return HPCMoveResult(
             success=False,
-            campaign_path=os.path.join(config.hpc_campaign, proj_name),
+            campaign_path=posixpath.join(config.hpc_campaign, proj_name),
             error_message="Data transfer not supported on this HPC system. Ensure you are on a transfer node."
         )
 
@@ -388,7 +393,7 @@ def _move_staging_to_campaign(
     except Exception as e:
         return HPCMoveResult(
             success=False,
-            campaign_path=os.path.join(config.hpc_campaign, proj_name),
+            campaign_path=posixpath.join(config.hpc_campaign, proj_name),
             error_message=f"Staging to campaign move error: {str(e)}"
         )
 
@@ -414,14 +419,14 @@ def _move_staging_to_campaign(
     if process.returncode != 0:
         return HPCMoveResult(
             success=False,
-            campaign_path=os.path.join(config.hpc_campaign, proj_name),
+            campaign_path=posixpath.join(config.hpc_campaign, proj_name),
             error_message=f"Failed to register in DIANA catalog: {stderr}",
             campaign_moved=True
         )
 
     return HPCMoveResult(
         success=True,
-        campaign_path=os.path.join(config.hpc_campaign, proj_name),
+        campaign_path=posixpath.join(config.hpc_campaign, proj_name),
         staging_moved=True,
         campaign_moved=True,
         diana_registered=True
@@ -442,8 +447,6 @@ def _move_local_to_hpc(
     non_interactive: bool
 ) -> HPCMoveResult:
     """Move data from local machine to HPC (via staging to campaign)."""
-    import posixpath
-
     # Move local to staging
     try:
         s = Sync(temp_t2_db_name, isVerbose=True, skip_index=skip_index, add_dbs=[t1_db_name])
@@ -463,7 +466,7 @@ def _move_local_to_hpc(
     except Exception as e:
         return HPCMoveResult(
             success=False,
-            campaign_path=os.path.join(config.hpc_campaign, proj_name),
+            campaign_path=posixpath.join(config.hpc_campaign, proj_name),
             error_message=f"Local to staging move error: {str(e)}"
         )
 
@@ -490,7 +493,7 @@ def _move_local_to_hpc(
     if remote_run.returncode != 0:
         return HPCMoveResult(
             success=False,
-            campaign_path=os.path.join(config.hpc_campaign, proj_name),
+            campaign_path=posixpath.join(config.hpc_campaign, proj_name),
             error_message=f"Staging to campaign move error: {remote_run.stderr}",
             staging_moved=True
         )
@@ -508,7 +511,7 @@ def _move_local_to_hpc(
     if remote_endpoint_run.returncode != 0:
         return HPCMoveResult(
             success=False,
-            campaign_path=os.path.join(config.hpc_campaign, proj_name),
+            campaign_path=posixpath.join(config.hpc_campaign, proj_name),
             error_message=f"DIANA registration error: {remote_endpoint_run.stderr}",
             staging_moved=True,
             campaign_moved=True
@@ -516,96 +519,8 @@ def _move_local_to_hpc(
 
     return HPCMoveResult(
         success=True,
-        campaign_path=os.path.join(config.hpc_campaign, proj_name),
+        campaign_path=posixpath.join(config.hpc_campaign, proj_name),
         staging_moved=True,
         campaign_moved=True,
         diana_registered=True
     )
-
-
-def complete_optional_fields(
-    project_id: int,
-    datacard_path: str,
-    config: HPCConfig,
-    campaign_path: str
-) -> None:
-    """
-    Fill optional v2.0 fields after HPC data move.
-
-    Updates compliance fields (DoE, OSTI, IRB) and HPC-specific fields
-    in the saved YAML datacard.
-
-    Args:
-        project_id: Project ID
-        datacard_path: Path to saved YAML datacard file
-        config: HPC configuration
-        campaign_path: Final campaign directory path
-    """
-    import yaml
-    from pathlib import Path
-
-    # Load existing datacard
-    datacard_file = Path(datacard_path)
-    if not datacard_file.exists():
-        return  # No datacard to update
-
-    with open(datacard_file, 'r', encoding='utf-8') as f:
-        datacard_data = yaml.safe_load(f)
-
-    # Get datasheet to check for compliance fields
-    from maven.core.database import get_datasheet
-
-    datasheet_df = get_datasheet(project_id)
-
-    # DoE Data Management Plan detection (from s2.3 - funding)
-    funding_col = "s2.3"
-    if funding_col in datasheet_df.columns:
-        funding_text = str(datasheet_df[funding_col].iloc[0]).lower()
-        if "department of energy" in funding_text or "doe" in funding_text:
-            datacard_data["governed_use.compliance.doe_data_management_plan"] = "Yes"
-        elif funding_text and funding_text != "nan":
-            datacard_data["governed_use.compliance.doe_data_management_plan"] = "not_applicable"
-        else:
-            datacard_data["governed_use.compliance.doe_data_management_plan"] = "unknown"
-
-    # IRB approval detection (from s4.8-s4.14 - human subjects)
-    human_subjects_cols = ["s4.8", "s4.10", "s4.11", "s4.12", "s4.13", "s4.14"]
-    human_subjects_text = ""
-    for col in human_subjects_cols:
-        if col in datasheet_df.columns:
-            val = str(datasheet_df[col].iloc[0])
-            if val and val != "nan":
-                human_subjects_text += val + " "
-
-    if human_subjects_text:
-        human_subjects_text = human_subjects_text.lower()
-        if ("consent" in human_subjects_text or "irb" in human_subjects_text) and \
-           ("yes" in human_subjects_text or "approved" in human_subjects_text):
-            datacard_data["governed_use.compliance.irb_approved"] = "Yes"
-        elif "human" in human_subjects_text:
-            datacard_data["governed_use.compliance.irb_approved"] = "No"
-        else:
-            datacard_data["governed_use.compliance.irb_approved"] = "not_applicable"
-    else:
-        datacard_data["governed_use.compliance.irb_approved"] = "not_applicable"
-
-    # HPC-specific fields
-    datacard_data["accessibility.hpc_system"] = config.hpc_system
-    datacard_data["accessibility.campaign_path"] = campaign_path
-    datacard_data["accessibility.diana_endpoint"] = config.diana_endpoint
-
-    # DSI version
-    try:
-        import dsi
-        datacard_data["accessibility.dsi_version"] = dsi.__version__
-    except (ImportError, AttributeError):
-        pass
-
-    # Update supports flags based on completed sections
-    datacard_data["supports_accessibility"] = "true"
-    if any(key.startswith("governed_use.") for key in datacard_data if datacard_data.get(key)):
-        datacard_data["supports_governed_use"] = "true"
-
-    # Save updated datacard
-    with open(datacard_file, 'w', encoding='utf-8') as f:
-        yaml.dump(datacard_data, f, default_flow_style=False, allow_unicode=True)

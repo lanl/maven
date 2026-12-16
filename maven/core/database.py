@@ -5,7 +5,9 @@ All DSI database operations with no UI dependencies.
 """
 
 import os
+import shutil
 from typing import Any, Optional
+import numpy as np
 import pandas as pd
 import re
 from dsi.dsi import DSI
@@ -18,8 +20,13 @@ from maven.core.config import (
     DSI_SYNC_TABLES,
     FILE_POINTERS_TABLE,
     MASTER_DB_PATH,
+    MIGRATED_TABLE,
+    OLD_DATACARD_SUFFIX,
+    OLD_TIER1_MARKDOWN_TABLE,
+    OLD_TIER1_YAML_TABLE,
     PROJECTS_TABLE,
     TIER1_DB_SUFFIX,
+    TIER1_YAML_TABLE,
     TIER2_DB_SUFFIX,
     TIER_2_FILES_TABLE,
     TIER_2_TABLE,
@@ -29,8 +36,16 @@ from maven.core.models import ProjectInfo
 
 
 def get_db(db_path: str) -> DSI:
-    """Get DSI instance for database."""
-    return DSI(db_path, check_same_thread=False, silence_messages=True)
+    """
+    Get DSI instance for database.
+
+    Master DB stays SQLite; project (tier 1/2) DBs are DuckDB because the v2.0 datacard
+    stores list-valued cells, which DSI's SQLite backend flattens to str(list).
+    Matches origin/datacard_v2_final.
+    """
+    if db_path == get_master_db_name():
+        return DSI(db_path, check_same_thread=False, silence_messages=True)
+    return DSI(db_path, backend_name="DuckDB", silence_messages=True)
 
 
 def all_question_columns(sections: list[dict[str, Any]]) -> list[str]:
@@ -86,7 +101,7 @@ def get_master_db_name() -> str:
 
 
 def create_master_db() -> None:
-    """Create master projects database if it doesn't exist."""
+    """Create master projects database if it doesn't exist, then migrate SQLite project DBs."""
     store = get_db(get_master_db_name())
     master_dict = {
         "project_id": "",
@@ -96,6 +111,51 @@ def create_master_db() -> None:
         "has_moved": ""
     }
     store.read(master_dict, "Collection", table_name=PROJECTS_TABLE)
+    store.close()
+
+    migrate_project_dbs_to_duckdb()
+
+
+def migrate_project_dbs_to_duckdb() -> None:
+    """
+    Convert any SQLite tier 1/2 project DBs to DuckDB (see get_db).
+
+    Must run before a pre-DuckDB project DB is opened. Converted paths are recorded in
+    MIGRATED_TABLE so later runs only check new projects. Matches origin/datacard_v2_final.
+    """
+    master_db = get_master_db_name()
+    if not os.path.exists(master_db):
+        return
+
+    store = get_db(master_db)
+    projects_df = store.get_table(PROJECTS_TABLE, True)
+    if projects_df.empty:
+        store.close()
+        return
+
+    maven_dir = get_maven_dir()
+    db_paths = [str(maven_dir / path) for column in ("tier1_db_path", "tier2_db_path")
+                for path in projects_df[column] if path]
+
+    if MIGRATED_TABLE in store.list(True):
+        migrated_table_df = store.get_table(MIGRATED_TABLE, True)
+        migrated_projects_list = migrated_table_df.iloc[:, 0].tolist()
+        db_paths = list(set(db_paths) - set(migrated_projects_list))
+        if not db_paths:
+            store.close()
+            return
+
+    for db in db_paths:
+        if os.path.exists(db) and store.t.identify_backend(db).lower() == "sqlite":
+            backup_path = db + ".backup"
+            shutil.copy2(db, backup_path)
+            os.remove(db)
+            temp_store = DSI(backup_path, check_same_thread=False, silence_messages=True)
+            temp_store.process("DuckDB", db)
+            temp_store.close()
+            os.remove(backup_path)
+
+    store.read({"project_files": db_paths}, "Collection", table_name=MIGRATED_TABLE)
     store.close()
 
 
@@ -163,47 +223,41 @@ def get_tier1_db_path(project_id: int, only_name: bool = False) -> str:
     return str(maven_dir / df.iloc[0, 0])
 
 
-def flattened_tier1_fields(yaml_dict: dict):
-    def get_children(field):
+def flattened_tier1_fields(yaml_dict: dict, parent_lists: bool = False) -> dict[str, dict[str, Any]] | list[str]:
+    """
+    Flatten the v2.0 breakdown YAML into dot-path -> field dict.
+
+    Leaf dicts keep every breakdown key (type, options, visible, required, length, value, ...)
+    because validation, preset filling, and the UI each read different keys.
+    Matches origin/main semantics.
+
+    Args:
+        yaml_dict: Parsed genesis_v2.0_breakdown.yaml
+        parent_lists: If True, return only the dot-paths of list-type parent sections (nested
+            value dict, a "type" key, and length > 1). Length-1 list parents (contact.person,
+            maintainer.person) are excluded so their children stay scalars.
+
+    Returns:
+        Dict of dot-path -> leaf field dict, or list of parent dot-paths when parent_lists=True
+    """
+    def walk(field, path, result):
+        if not isinstance(field, dict):
+            raise ValueError(f"Breakdown field '{path}' is not a dict: {field!r}")
+
         value = field.get("value")
-
-        if isinstance(value, dict):
-            return value
-        if isinstance(value, list):
-            children = {}
-            for item in value:
-                if isinstance(item, dict):
-                    children.update(item)
-            return children
-
-        return {}
-
-    def walk(field, path, result, in_conditional_block=False):
-        children = get_children(field)
-
-        # This is an actual field.
-        if not children:
-            # If inside a conditional block, mark as not required at UI level
-
-            result[path] = field.get("required", False)
+        if not isinstance(value, dict):
+            if not parent_lists:
+                result[path] = field
             return
-            # if in_conditional_block:
-            #     result[path] = False  # ← Don't validate conditionally required fields at UI level
-            # else:
-            #     result[path] = field.get("required", False)
-            # return
 
-        # Check if this field is a conditional alternative
-        is_conditional = field.get("conditional_context") == "one_of_alternatives" 
-        
-        for key, child in children.items():
-            child_path = f"{path}.{key}"
-            if isinstance(child, dict):
-                walk(child, child_path, result, is_conditional or in_conditional_block)
-            else:
-                result[child_path] = False
+        if parent_lists and "type" in field and field["length"] > 1:
+            result.append(path)
+            return
 
-    result = {}
+        for key, child in value.items():
+            walk(child, f"{path}.{key}", result)
+
+    result = [] if parent_lists else {}
     for key, field_data in yaml_dict.items():
         walk(field_data, key, result)
     return result
@@ -282,18 +336,114 @@ def get_tier1_table(project_id: int, update: bool = False, check_exists: bool = 
     store = get_db(tier1_db)
 
     curr_tables = store.list(True)
-    curr_tables = [t for t in curr_tables if t not in [DATASHEET_TABLE, FILE_POINTERS_TABLE, *DSI_SYNC_TABLES]]
 
+    # Only the v2.0 YAML table means Tier 1 exists; a leftover v1.2 markdown table alone does not
     if check_exists:
         store.close()
-        return bool(curr_tables)
+        return TIER1_YAML_TABLE in curr_tables
 
+    curr_tables = [t for t in curr_tables if t not in [DATASHEET_TABLE, FILE_POINTERS_TABLE, *DSI_SYNC_TABLES]]
     all_tbls = {}
     for tbl in curr_tables:
         df = store.get_table(tbl, collection=True, update=update)
         all_tbls[tbl] = df
     store.close()
     return all_tbls
+
+
+def get_tier1_dict(project_id: int) -> dict[str, Any]:
+    """
+    Get the Tier 1 v2.0 datacard row as dot-path -> value.
+
+    DuckDB returns list cells as numpy arrays; they are converted back to lists so the
+    form and datacard writer can index/extend them.
+
+    Args:
+        project_id: Project ID
+
+    Returns:
+        Flattened datacard dict, or {} if Tier 1 has not been generated
+    """
+    tier1_db = get_tier1_db_path(project_id)
+    store = get_db(tier1_db)
+    if TIER1_YAML_TABLE not in store.list(True):
+        store.close()
+        return {}
+
+    tier1_vals = store.get_table(TIER1_YAML_TABLE, collection=True).iloc[0]
+    tier1_dict = tier1_vals.map(lambda value: value.tolist() if isinstance(value, np.ndarray) else value).to_dict()
+    store.close()
+    return tier1_dict
+
+
+def get_old_tier1_dict(project_id: int) -> dict[str, Any]:
+    """
+    Get the pre-rename datacard row (OLD_TIER1_YAML_TABLE) as dot-path -> value.
+
+    A project that still has this table must be regenerated with the row as
+    OLD_DATACARD_CONTEXT, then archive_old_tier1_tables. Matches origin/main.
+
+    Args:
+        project_id: Project ID
+
+    Returns:
+        Flattened old datacard dict, or {} if the project has no old table
+    """
+    tier1_db = get_tier1_db_path(project_id)
+    store = get_db(tier1_db)
+    if OLD_TIER1_YAML_TABLE not in store.list(True):
+        store.close()
+        return {}
+
+    old_vals = store.get_table(OLD_TIER1_YAML_TABLE, collection=True).iloc[0]
+    old_dict = old_vals.map(lambda value: value.tolist() if isinstance(value, np.ndarray) else value).to_dict()
+    store.close()
+    return old_dict
+
+
+def archive_old_tier1_tables(project_id: int) -> None:
+    """
+    Rename OLD_TIER1_YAML_TABLE / OLD_TIER1_MARKDOWN_TABLE to "<name>_old" and clear their values.
+
+    Run after the regenerated datacard is saved, so a failed regeneration leaves the old
+    table in place and the next run migrates again. Missing tables are skipped. Matches origin/main.
+
+    Args:
+        project_id: Project ID
+    """
+    tier1_db = get_tier1_db_path(project_id)
+    store = get_db(tier1_db)
+    curr_tables = store.list(True)
+    for table_name in (OLD_TIER1_YAML_TABLE, OLD_TIER1_MARKDOWN_TABLE):
+        if table_name not in curr_tables:
+            continue
+        old_table_name = f"{table_name}_old"
+        store.query(f"ALTER TABLE {table_name} RENAME TO {old_table_name}")
+
+        old_df = store.get_table(old_table_name, True, True)
+        old_df.iloc[0, 1:] = None
+        store.update(old_df)
+    store.close()
+
+
+def save_tier1_dict(project_id: int, tier1_dict: dict[str, Any]) -> None:
+    """
+    Write the Tier 1 v2.0 datacard row: UPDATE if the table exists, else create it.
+
+    UPDATE (not a second store.read) because DSI appends rows and get_tier1_dict reads row 0.
+
+    Args:
+        project_id: Project ID
+        tier1_dict: Flattened datacard dict (dot-path -> value)
+    """
+    tier1_db = get_tier1_db_path(project_id)
+    store = get_db(tier1_db)
+    if TIER1_YAML_TABLE in store.list(True):
+        query = f'UPDATE {TIER1_YAML_TABLE} SET ' + ", ".join(f'"{k}" = ?' for k in tier1_dict)
+        store.query(query, params=list(tier1_dict.values()))
+    else:
+        store.read(tier1_dict, "Collection", table_name=TIER1_YAML_TABLE)
+    store.close()
 
 
 def update_tier1_table(project_id: int, update_tier1_df: pd.DataFrame) -> None:
@@ -313,6 +463,11 @@ def delete_project(qid: int) -> None:
     if os.path.exists(tier2_path):
         os.remove(tier2_path)
 
+    # temp tier 2 copy made for HPC moves (name without "_tier2")
+    tier2_temp_path = "".join(tier2_path.rsplit("_tier2", 1))
+    if os.path.exists(tier2_temp_path):
+        os.remove(tier2_temp_path)
+
     store = get_db(get_master_db_name())
     projects_df = store.get_table(PROJECTS_TABLE, True, True)
 
@@ -326,6 +481,8 @@ def delete_project(qid: int) -> None:
     datasheet_path.unlink(missing_ok=True)
     datacard_path = get_maven_dir() / (full_proj_name + DATACARD_SUFFIX)
     datacard_path.unlink(missing_ok=True)
+    old_datacard_path = get_maven_dir() / (full_proj_name + OLD_DATACARD_SUFFIX)
+    old_datacard_path.unlink(missing_ok=True)
 
     if len(projects_df) == 1:
         store.close()
@@ -334,6 +491,11 @@ def delete_project(qid: int) -> None:
         projects_df["project_id"] = projects_df["project_id"].astype(int)
         projects_df = projects_df[projects_df["project_id"] != qid]
         store.update(projects_df)
+
+        if MIGRATED_TABLE in store.list(True):
+            migrated_dbs_df = store.get_table(MIGRATED_TABLE, True, True)
+            migrated_dbs_df = migrated_dbs_df[~migrated_dbs_df["project_files"].isin([tier1_path, tier2_path])]
+            store.update(migrated_dbs_df)
         store.close()
 
 # def delete_project(project_id: int) -> None:
@@ -467,74 +629,3 @@ def to_snake_case(text: str) -> str:
 
     # Remove leading/trailing underscores and normalize case
     return text.strip("_").lower()
-
-
-def get_conditional_info(field_path: str, yaml_dict: dict) -> dict | None:
-    """
-    Check if a field path is inside a conditional context block.
-    Returns dict with conditional info if found, None otherwise.
-    
-    The discriminator field is a SIBLING of the conditional alternative,
-    so we need to build the path correctly.
-    
-    Example:
-    field_path = "discoverability.authors.person.given_name"
-    
-    Structure:
-        authors:
-        type: <discriminator>
-        person: <conditional alternative>
-            given_name: <this field>
-            
-    Returns: {
-        "is_conditional": True,
-        "discriminator": "type",
-        "discriminator_path": "discoverability.authors.type",  # Sibling of person
-        "alternative": "person"
-    }
-    """
-    parts = field_path.split(".")
-
-    # Walk the YAML structure following the path
-    current = yaml_dict
-    path_to_here = []
-
-    for i, part in enumerate(parts):
-        path_to_here.append(part)
-
-        # Navigate into the structure
-        if isinstance(current, dict):
-            if part in current:
-                current = current[part]
-            elif "value" in current and isinstance(current["value"], dict):
-                # Step into value dict
-                current = current["value"]
-                if part in current:
-                    current = current[part]
-                else:
-                    return None
-            else:
-                return None
-        else:
-            return None
-
-        # Check if THIS level has conditional_context
-        if isinstance(current, dict) and current.get("conditional_context") == "one_of_alternatives":
-            discriminator = current.get("condition_discriminator")
-
-            # The discriminator is a SIBLING - go back to parent level
-            # parent_path is everything EXCEPT the current part
-            parent_path_parts = path_to_here[:-1]  # Remove the conditional alternative from path
-
-            # Build discriminator path: parent + discriminator name
-            discriminator_path_parts = parent_path_parts + [discriminator]
-
-            return {
-                "is_conditional": True,
-                "discriminator": discriminator,
-                "discriminator_path": ".".join(discriminator_path_parts),
-                "alternative": part,  # The current part IS the alternative name
-                "parent_path": ".".join(parent_path_parts)
-            }
-
-    return None

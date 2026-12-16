@@ -6,10 +6,9 @@ No Streamlit dependencies.
 """
 
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 import requests
 import urllib3
-import pandas as pd
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -142,144 +141,32 @@ def validate_ssh_keys_configured(hpc_system: str) -> tuple[bool, Optional[str]]:
     return True, None
 
 
-def is_v1_2_database(datasheet_df: pd.DataFrame) -> bool:
+def validate_model_output(output: Any, field_schema: dict[str, dict]) -> dict[str, Any]:
     """
-    Detect if a datasheet database uses Genesis DC v1.2 schema.
+    Check raw Tier 1 model output has exactly the breakdown's leaf keys.
 
-    Checks for v1.2-specific fields that don't exist in v2.0.
+    Same checks as origin/main app.generate_tier1_yaml (st.error/st.stop -> ValueError).
+    Value cleanup (lists, dropdowns, breakdown defaults) is done afterwards by
+    tier1_extraction.complete_preset_datacard_values.
 
     Args:
-        datasheet_df: Datasheet DataFrame
+        output: Raw model output
+        field_schema: Flattened breakdown, dot-path -> leaf field dict
+            (database.flattened_tier1_fields)
 
     Returns:
-        True if v1.2 schema detected, False otherwise
+        output, unchanged
     """
-    # v1.2-specific fields that were removed or renamed in v2.0
-    v1_2_indicators = [
-        "westBoundLongitude",
-        "eastBoundLongitude",
-        "northBoundLatitude",
-        "southBoundLatitude",
-        "_repository",  # Removed in v2.0
-    ]
-
-    columns = set(datasheet_df.columns)
-
-    # If any v1.2 indicator is present, it's a v1.2 database
-    for indicator in v1_2_indicators:
-        if indicator in columns:
-            return True
-
-    return False
-
-
-def requires_v2_migration(project_id: str, tier1_db_path: str) -> tuple[bool, Optional[str]]:
-    """
-    Check if a project requires migration from v1.2 to v2.0.
-
-    Args:
-        project_id: Project ID
-        tier1_db_path: Path to tier 1 database
-
-    Returns:
-        Tuple of (needs_migration, reason_message)
-    """
-    from maven.core.config import DATASHEET_TABLE
-    from maven.core.database import get_db
-
-    if not Path(tier1_db_path).exists():
-        return False, None  # No database to migrate
-
-    try:
-        store = get_db(tier1_db_path)
-        datasheet_df = store.query(DATASHEET_TABLE)
-
-        if is_v1_2_database(datasheet_df):
-            return True, "Project uses Genesis DC v1.2 schema. Run 'maven tier1 extract' to migrate to v2.0"
-
-        return False, None
-
-    except Exception as e:
-        return False, f"Could not check schema version: {str(e)}"
-
-
-def validate_dropdown_value(value: any, valid_options: list[str], field_type: str) -> str:
-    """
-    Validate dropdown field value against valid options.
-
-    Handles None, empty lists, invalid values by converting to empty string.
-
-    Args:
-        value: Value from model output
-        valid_options: List of valid option strings
-        field_type: Field type (e.g., "dropdown", "radio")
-
-    Returns:
-        Validated value (empty string if invalid)
-    """
-    # Handle None
-    if value is None:
-        return ""
-
-    # Handle empty list
-    if isinstance(value, list):
-        if len(value) == 0:
-            return ""
-        # If list with items, take first item
-        value = value[0] if len(value) > 0 else ""
-
-    # Convert to string
-    value_str = str(value).strip() if value else ""
-
-    # If no valid options provided, return value as-is
-    if not valid_options:
-        return value_str
-
-    # Check if value is in valid options
-    if value_str in valid_options:
-        return value_str
-
-    # Value not in valid options - return empty string
-    return ""
-
-
-def validate_model_output(output: dict[str, any], field_schema: dict[str, dict]) -> dict[str, any]:
-    """
-    Validate model output against field schema.
-
-    Handles None values, invalid dropdown values, type mismatches.
-
-    Args:
-        output: Raw model output dictionary
-        field_schema: Field schema with type, options, visible, required info
-
-    Returns:
-        Validated output dictionary with sanitized values
-    """
-    validated = {}
-
-    for field_path, value in output.items():
-        # Get field metadata from schema
-        field_meta = field_schema.get(field_path, {})
-        field_type = field_meta.get("type", "string")
-        field_visible = field_meta.get("visible", True)
-        field_options = field_meta.get("options", None)
-
-        # Handle None values - convert to empty string
-        if value is None:
-            validated[field_path] = ""
-            continue
-
-        # Validate dropdown/radio fields (only if visible)
-        if field_type in ["dropdown", "radio"] and field_visible and field_options:
-            validated[field_path] = validate_dropdown_value(value, field_options, field_type)
-        else:
-            # For other field types, convert None to empty string, keep value otherwise
-            validated[field_path] = value if value is not None else ""
-
-    # Add any fields from schema that weren't in output (set to empty string)
-    for field_path in field_schema:
-        if field_path not in validated:
-            validated[field_path] = ""
-
-    return validated
+    if output is None or output == {}:
+        raise ValueError("The AI model returned an empty response. "
+                         "Try a different model or verify your API key and connection.")
+    if not isinstance(output, dict):
+        raise ValueError("Unexpected response from AI model. "
+                         "Try a different model or verify your API key and connection.")
+    if output.keys() != field_schema.keys():
+        missing = sorted(set(field_schema) - set(output))
+        unknown = sorted(set(output) - set(field_schema))
+        raise ValueError(f"AI model returned incomplete output for datacard "
+                         f"({len(missing)} missing keys: {missing}; {len(unknown)} unknown keys: {unknown}). "
+                         f"Re-run Tier 1 extraction or select a different model.")
+    return output

@@ -307,25 +307,16 @@ def tier1_extract(project_id: int):
     _check_configured()
 
     click.echo("Extracting Tier 1 Genesis DC metadata...")
-    result = tier1_extraction.extract_tier1_metadata(project_id)
-
-    # Save YAML result to database - yaml_output is a dict with flattened field keys
-    tier1_db = database.get_tier1_db_path(project_id)
-    store = database.get_db(tier1_db)
-    store.read(result.yaml_output, "Collection", config.TIER1_YAML_TABLE)
-    store.close()
-
-    # Save v2.0 datacard file
     try:
-        datacard_path = tier1_extraction.get_datacard_path(project_id)
+        # Same persistence as the UI form save; migrates a project that still has the old datacard table
+        datacard_path = tier1_extraction.extract_and_save_tier1_metadata(project_id)
     except ValueError as e:
         click.echo(f"✗ Error: {e}", err=True)
         sys.exit(1)
-    datacard_path.write_text(yaml.dump(result.yaml_output, default_flow_style=False), encoding="utf-8")
 
     click.echo("✓ Tier 1 extraction complete")
     click.echo(f"  Datacard saved: {datacard_path}")
-    click.echo(f"  Database tables updated")
+    click.echo(f"  Database table updated: {config.TIER1_YAML_TABLE}")
 
 
 @tier1.command('get')
@@ -444,6 +435,8 @@ def _check_configured():
         click.echo(f"Error: {error}", err=True)
         click.echo("Run 'maven init' to configure MAVEN first", err=True)
         sys.exit(1)
+    # Pre-DuckDB project DBs must be converted before any command opens them
+    database.migrate_project_dbs_to_duckdb()
 
 
 if __name__ == '__main__':

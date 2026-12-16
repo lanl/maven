@@ -191,6 +191,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
             is_configured, error = config.is_configured()
             if not is_configured:
                 return [TextContent(type="text", text=f"Error: {error}. Run 'maven init' first.")]
+            # Pre-DuckDB project DBs must be converted before any tool opens them
+            database.migrate_project_dbs_to_duckdb()
 
         # Route to appropriate handler
         if name == "maven_create_project":
@@ -305,12 +307,12 @@ async def _update_datasheet(args: dict[str, Any]) -> list[TextContent]:
 
 
 async def _extract_tier1(args: dict[str, Any]) -> list[TextContent]:
-    """Extract Tier 1 metadata."""
-    result = tier1_extraction.extract_tier1_metadata(args["project_id"])
+    """Extract Tier 1 metadata and persist the datacard table + YAML file (migrates an old datacard table)."""
+    datacard_path = tier1_extraction.extract_and_save_tier1_metadata(args["project_id"])
 
     response = {
         "project_id": args["project_id"],
-        "tables_created": len(result.tables),
+        "datacard_path": str(datacard_path),
         "status": "complete",
         "message": "Tier 1 Genesis DC metadata extracted"
     }
