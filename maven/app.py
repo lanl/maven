@@ -78,7 +78,8 @@ from textwrap import dedent
 from dsi.dsi import DSI
 from dsi.sync import Sync
 
-from maven.core import autofill, config, database, datasheet, file_parsers, tier1_extraction
+from maven.core import autofill, config, database, datasheet, file_parsers, hpc_operations, tier1_extraction
+from maven.core.lanl_checks import lanl_kerberos_check
 from ursa.agents.chat_agent import ChatAgent
 try:
     from ursa.util.http import inject_truststore_into_ssl
@@ -1438,7 +1439,7 @@ if config.get_maven_dir() is None:
     if not api_keys_exist:
         st.write("AI API Key")
         st.caption("Secret token to access an LLM provider's API")
-        api_key_input = st.text_input("AI API Key", placeholder="25-digit API key", label_visibility="collapsed",
+        api_key_input = st.text_input("AI API Key", placeholder="API token", label_visibility="collapsed",
                                       key="maven_api_key_new_app", type="password")
         st.write("AI Base URL")
         st.caption("Endpoint URL to access an LLM provider's API")
@@ -1479,7 +1480,7 @@ if not loaded_keys:
                     api_key_input = st.text_input("AI API Key", value=os.environ.get("AI_API_KEY"), type="password",
                                                   key="maven_api_key_existing_app", label_visibility="collapsed")
                 else:
-                    api_key_input = st.text_input("AI API Key", placeholder="25-digit API key", type="password",
+                    api_key_input = st.text_input("AI API Key", placeholder="API token", type="password",
                                                   key="maven_api_key_existing_app", label_visibility="collapsed")
                 st.write("AI Base URL")
                 st.caption("Endpoint (URL) to access an LLM provider's API")
@@ -2215,7 +2216,7 @@ elif st.session_state.screen == "tier2":
             tier2_store = database.get_db(tier2_db_path)
             tier2_store.read({"filepaths":list(combined_t2_files.keys())}, "Collection", TIER_2_FILES_TABLE)
             for filename, t2_file_df in combined_t2_files.items():
-                tier2_store.read(t2_file_df, "Collection", filename)
+                tier2_store.read(t2_file_df, "Collection", os.path.splitext(filename)[0])
             tier2_store.close()
 
         st.session_state.t2_uploader_version += 1
@@ -2245,6 +2246,7 @@ elif st.session_state.screen == "hpc_move":
 
     qid = int(st.session_state.active_qid)
     tier2_db_path = database.get_tier2_db_path(qid)
+    database.create_tier2_db(tier2_db_path)
 
     st.title("Move Data and Metadata to HPC")
 
@@ -2500,6 +2502,11 @@ elif st.session_state.screen == "hpc_move":
                     st.session_state.tier2_loc_dict = existing_loc_dict
                     st.rerun()
 
+            error_output = lanl_kerberos_check()
+            if error_output is not None:
+                st.error(error_output)
+                st.stop()
+
             if local_data_input.lower() == "n/a":
                 if not (hpc_staging_path.is_absolute() and hpc_staging_path.is_dir()):
                     st.error("HPC Staging Location must be an absolute path to the data you can access")
@@ -2728,6 +2735,10 @@ elif st.session_state.screen == "hpc_move":
                 confirm_unchanged_data_dialog(qid, has_moved)
                 st.stop()
 
+            error_output = lanl_kerberos_check()
+            if error_output is not None:
+                st.error(error_output)
+                st.stop()
 
             # if local data has been moved in this session and user hasn't changed screens, then check for existing folders already happened earlier
             if not st.session_state.local_to_staging_moved:
@@ -2852,12 +2863,8 @@ elif st.session_state.screen == "hpc_move":
             fed_line = f"HPC,{hpc_name},{posixpath.join(hpc_campaign, proj_name, t1_db_name)},data,{username},{contact_email},{datetime.now(UTC).time()}"
 
             if local_data.lower() == "n/a":
-                result = subprocess.run(["module avail conduit"], shell=True, executable="/bin/bash", capture_output=True)
-                if "conduit/conduit-x86_64" in str(result.stderr):
-                    copy_tool = "conduit"
-                elif shutil.which("pfcp"):
-                    copy_tool = "pfcp"
-                else:
+                copy_tool = hpc_operations.detect_hpc_copy_tool()
+                if copy_tool is None:
                     st.error("Data transfer not supported on this HPC system. Ensure you are on a transfer node, not head node.")
                     st.stop()
 
@@ -2889,21 +2896,16 @@ elif st.session_state.screen == "hpc_move":
                         st.code(str(scratch_move_error))
                     st.stop()
 
-                # register project in diana endpoint
-                Path(f"{proj_name}_endpoint.txt").write_text(fed_line, encoding="utf-8")
-                Path(f"{proj_name}_endpoint.txt").chmod(0o644)
-                if copy_tool == "conduit":
-                    result = subprocess.run(["bash", "-lc", "type conduit"], capture_output=True, text=True)
-                    copy_command = str(result.stdout).split()
-                    for idx, s in enumerate(copy_command):
-                        if "/" in s:
-                            copy_command = copy_command[idx:idx+3]
-                            break
-                    copy_command.extend(["cp", f"{proj_name}_endpoint.txt", os.path.join(diana_endpoint, f"{proj_name}_endpoint.txt")])
-                else:
-                    copy_command = ["pfcp", f"{proj_name}_endpoint.txt", os.path.join(diana_endpoint, f"{proj_name}_endpoint.txt")]
-                process = subprocess.Popen(copy_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='latin-1')
-                stdout, stderr = process.communicate()
+                with st.spinner("Registering project in DIANA Catalog"):
+                    # register project in diana endpoint
+                    endpoint_txt_name = f"{proj_name}_endpoint.txt"
+                    Path(endpoint_txt_name).write_text(fed_line, encoding="utf-8")
+                    Path(endpoint_txt_name).chmod(0o644)
+
+                    copy_command = hpc_operations.diana_register_command(copy_tool, endpoint_txt_name, diana_endpoint)
+                    process = subprocess.Popen(copy_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='latin-1')
+                    stdout, stderr = process.communicate()
+
                 if process.returncode != 0:
                     st.error("Registering this project in the DIANA catalog failed")
                     if any("SyntaxWarning: invalid escape sequence" in text for text in (stdout, stderr)):

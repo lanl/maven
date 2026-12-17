@@ -32,6 +32,7 @@ from maven.core.config import (
     get_maven_dir,
 )
 from maven.core.database import (
+    create_tier2_db,
     get_tier1_db_path,
     get_tier2_db_path,
     get_db,
@@ -41,6 +42,7 @@ from maven.core.database import (
     to_snake_case,
 )
 from maven.core.datasheet import generate_datasheet_pdf
+from maven.core.lanl_checks import lanl_kerberos_check
 from maven.core.models import HPCConfig, HPCMoveResult
 from maven.core.tier1_extraction import write_tier1_datacard
 from maven.core.validation import validate_ssh_keys_configured
@@ -112,6 +114,54 @@ def safe_db_copy(src_path: str, dst_path: str, unload_before: bool = True) -> No
         time.sleep(0.2)
 
 
+def detect_hpc_copy_tool() -> Optional[str]:
+    """
+    Detect the HPC copy tool available on this node (same logic as remote_move.py).
+
+    pfcp (marfs module) is preferred over conduit. Runs under the user's $SHELL
+    because `module` is a shell function that /bin/sh usually lacks.
+
+    Returns:
+        "pfcp", "conduit", or None if neither module is available
+    """
+    shell = os.environ["SHELL"]
+    pfcp_result = subprocess.run(["module avail marfs"], shell=True, executable=shell, capture_output=True)
+    conduit_result = subprocess.run(["module avail conduit"], shell=True, executable=shell, capture_output=True)
+    if "marfs-x86_64" in str(pfcp_result.stderr):
+        return "pfcp"
+    if "conduit/conduit-x86_64" in str(conduit_result.stderr):
+        return "conduit"
+    return None
+
+
+def diana_register_command(copy_tool: str, endpoint_txt_name: str, diana_endpoint: str) -> list[str]:
+    """
+    Build the command that copies the endpoint txt file into the DIANA endpoint
+    (same logic as remote_register_endpoint.py).
+
+    Args:
+        copy_tool: "pfcp" or "conduit" (from detect_hpc_copy_tool)
+        endpoint_txt_name: Endpoint txt file name in the current directory
+        diana_endpoint: DIANA endpoint directory on the HPC
+
+    Returns:
+        Command list for subprocess
+    """
+    destination = posixpath.join(diana_endpoint, endpoint_txt_name)
+    if copy_tool == "pfcp":
+        return ["bash", "-lc", f"module load marfs && pfcp {endpoint_txt_name} {destination}"]
+    if copy_tool == "conduit":
+        result = subprocess.run(["bash", "-lc", "type conduit"], capture_output=True, text=True)
+        copy_command = str(result.stdout).split()
+        for idx, s in enumerate(copy_command):
+            if "/" in s:
+                copy_command = copy_command[idx:idx+3]
+                break
+        copy_command.extend(["cp", endpoint_txt_name, destination])
+        return copy_command
+    raise ValueError(f"Unsupported copy tool for DIANA registration: {copy_tool!r}")
+
+
 def setup_hpc_config(project_id: int, config: HPCConfig) -> tuple[bool, Optional[str]]:
     """
     Save HPC configuration for project.
@@ -123,6 +173,10 @@ def setup_hpc_config(project_id: int, config: HPCConfig) -> tuple[bool, Optional
     Returns:
         Tuple of (success, error_message)
     """
+    kerberos_error = lanl_kerberos_check()
+    if kerberos_error is not None:
+        return False, kerberos_error
+
     # Validate SSH keys configured
     is_configured, error = validate_ssh_keys_configured(config.hpc_system)
     if not is_configured:
@@ -130,6 +184,9 @@ def setup_hpc_config(project_id: int, config: HPCConfig) -> tuple[bool, Optional
 
     # Save to Tier 2 database
     tier2_db = get_tier2_db_path(project_id)
+    # UI-created projects only get a Tier 2 DB on the AI-Ready screen, which can be skipped
+    if not os.path.exists(tier2_db):
+        create_tier2_db(tier2_db)
     store = get_db(tier2_db)
 
     tier2_data = {
@@ -222,6 +279,14 @@ def move_to_hpc(
                 campaign_path="",
                 error_message=f"SSH keys not configured: {error}"
             )
+
+    kerberos_error = lanl_kerberos_check()
+    if kerberos_error is not None:
+        return HPCMoveResult(
+            success=False,
+            campaign_path="",
+            error_message=kerberos_error
+        )
 
     # Change to maven_dir
     maven_dir = get_maven_dir()
@@ -363,17 +428,12 @@ def _move_staging_to_campaign(
 ) -> HPCMoveResult:
     """Move data from HPC staging to campaign (already on HPC)."""
 
-    # Determine copy tool
-    result = subprocess.run(["module", "avail", "conduit"], shell=True, executable="/bin/bash", capture_output=True)
-    if "conduit/conduit-x86_64" in str(result.stderr):
-        copy_tool = "conduit"
-    elif shutil.which("pfcp"):
-        copy_tool = "pfcp"
-    else:
+    copy_tool = detect_hpc_copy_tool()
+    if copy_tool is None:
         return HPCMoveResult(
             success=False,
             campaign_path=posixpath.join(config.hpc_campaign, proj_name),
-            error_message="Data transfer not supported on this HPC system. Ensure you are on a transfer node."
+            error_message="Data transfer not supported on this HPC system. Ensure you are on the transfer node, not head node."
         )
 
     # Move data with DSI
@@ -398,20 +458,11 @@ def _move_staging_to_campaign(
         )
 
     # Register in DIANA endpoint
-    endpoint_file = f"{proj_name}_endpoint.txt"
-    Path(endpoint_file).write_text(fed_line, encoding="utf-8")
-    Path(endpoint_file).chmod(0o644)
+    endpoint_txt_name = f"{proj_name}_endpoint.txt"
+    Path(endpoint_txt_name).write_text(fed_line, encoding="utf-8")
+    Path(endpoint_txt_name).chmod(0o644)
 
-    if copy_tool == "conduit":
-        result = subprocess.run(["bash", "-lc", "type conduit"], capture_output=True, text=True)
-        copy_command = str(result.stdout).split()
-        for idx, s in enumerate(copy_command):
-            if "/" in s:
-                copy_command = copy_command[idx:idx+3]
-                break
-        copy_command.extend(["cp", endpoint_file, os.path.join(config.diana_endpoint, endpoint_file)])
-    else:
-        copy_command = ["pfcp", endpoint_file, os.path.join(config.diana_endpoint, endpoint_file)]
+    copy_command = diana_register_command(copy_tool, endpoint_txt_name, config.diana_endpoint)
 
     process = subprocess.Popen(copy_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='latin-1')
     stdout, stderr = process.communicate()
